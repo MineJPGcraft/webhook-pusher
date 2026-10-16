@@ -15,6 +15,11 @@
 
 ```
 webhook-pusher/
+├── Dockerfile                  # Docker 镜像构建配置
+├── .dockerignore               # Docker 构建忽略规则
+├── .github/
+│   └── workflows/
+│       └── docker-publish.yml  # GitHub Actions 自动构建并发布 GHCR 工作流
 ├── main.py                     # 服务入口
 ├── config.yaml                 # 配置文件 (SMTP、Token、各渠道开关)
 ├── requirements.txt            # Python 依赖
@@ -33,15 +38,9 @@ webhook-pusher/
 
 ## 🚀 快速开始
 
-### 1. 安装依赖
+### 1. 准备配置文件
 
-```bash
-pip install -r requirements.txt
-```
-
-### 2. 编辑配置
-
-编辑 `config.yaml`，填写你的 SMTP 信息和认证 Token：
+参考项目中的 `config.yaml`，配置认证 Token 及各推送渠道信息：
 
 ```yaml
 auth:
@@ -59,7 +58,7 @@ email:
   sender_name: "Webhook Pusher"
 ```
 
-### 启用 Telegram 推送
+#### 启用 Telegram 推送（可选）
 
 在 `config.yaml` 中配置 Telegram 段：
 
@@ -76,7 +75,67 @@ telegram:
 >
 > **获取 chat_id**：先给你的 Bot 发一条消息，然后访问 `https://api.telegram.org/bot<token>/getUpdates`，在返回的 JSON 中找到 `chat.id`。
 
-### 3. 启动服务
+---
+
+### 2. 启动服务
+
+提供 **Docker 运行** 与 **本地 Python 运行** 两种方式。
+
+#### 方式 A：Docker 容器运行（推荐）
+
+本项目已配置 GitHub Actions 自动化工作流，每次推送到 `main` 分支或发布版本标签时，会自动构建并推送 Docker 镜像至 **GHCR (GitHub Packages)**。
+
+直接拉取 GHCR 镜像并挂载本地 `config.yaml`：
+
+```bash
+docker run -d \
+  --name webhook-pusher \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  -v $(pwd)/config.yaml:/app/config.yaml:ro \
+  ghcr.io/minejpgcraft/webhook-pusher:latest
+```
+
+> **Windows PowerShell** 环境挂载路径请使用：`-v ${PWD}/config.yaml:/app/config.yaml:ro`
+
+也可以使用 **Docker Compose** 运行，新建 `docker-compose.yml`：
+
+```yaml
+services:
+  webhook-pusher:
+    image: ghcr.io/minejpgcraft/webhook-pusher:latest
+    container_name: webhook-pusher
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+```
+
+启动命令：
+
+```bash
+docker compose up -d
+```
+
+如需本地自行构建镜像：
+
+```bash
+docker build -t webhook-pusher:latest .
+docker run -d -p 8000:8000 -v $(pwd)/config.yaml:/app/config.yaml:ro webhook-pusher:latest
+```
+
+---
+
+#### 方式 B：本地 Python 运行
+
+1. 安装依赖：
+
+```bash
+pip install -r requirements.txt
+```
+
+2. 启动服务：
 
 ```bash
 python main.py
@@ -84,7 +143,9 @@ python main.py
 
 服务默认运行在 `http://0.0.0.0:8000`。
 
-### 4. 调用 Webhook
+---
+
+### 3. 调用 Webhook
 
 #### 发送邮件（快捷接口）
 
