@@ -34,8 +34,32 @@ telegram:
   # api_base: "https://api.telegram.org"  # 可自定义地址 (国内无法直连时使用)
   # timeout: 30.0                          # HTTP 请求超时 (秒)
 
-# Discord 配置 (预留)
-discord:
+# Discord Webhook 配置 (对应渠道: discord_webhook，快捷接口: /push/discord/webhook)
+# 获取 Webhook URL: Discord 频道设置 → 整合 (Integrations) → Webhooks → 新建 Webhook → 复制 Webhook URL
+discord_webhook:
   enabled: false
+  # 默认 Webhook URL 列表 (调用时 recipient 留空或填 "default" 会推送到此处所有地址)
   webhook_urls: []
-  # 也可在 webhook 调用时传参
+  #   - "https://discord.com/api/webhooks/xxx/yyy"
+  # 也可配置命名别名，调用时传入 recipient: "alerts" 即可路由到对应 Webhook
+  # webhooks:
+  #   alerts: "https://discord.com/api/webhooks/xxx/yyy"
+  #   general: "https://discord.com/api/webhooks/aaa/bbb"
+  username: "Webhook Pusher"      # 覆盖 Webhook 默认显示名称 (可选)
+  avatar_url: ""                  # 覆盖 Webhook 默认头像 URL (可选)
+  use_embed: false                # 是否默认以 Embed 卡片形式发送 (true / false)
+  embed_color: "#5865F2"          # Embed 卡片颜色 (支持十六进制字符串或十进制整数)
+  # timeout: 30.0                 # HTTP 请求超时 (秒)
+
+# Discord Bot 机器人配置 (对应渠道: discord_bot，快捷接口: /push/discord/bot)
+# 获取 Bot Token: 访问 https://discord.com/developers/applications 创建应用 → Bot → Reset Token
+# 需将 Bot 邀请进目标服务器并授予 Send Messages 权限；若发私信需与目标用户处于同一服务器
+discord_bot:
+  enabled: false
+  bot_token: ""                   # Discord Bot Token
+  use_embed: false                # 是否默认以 Embed 卡片形式发送 (true / false)
+  embed_color: "#5865F2"          # Embed 卡片颜色 (支持十六进制字符串或十进制整数)
+  # api_base: "https://discord.com/api/v10"  # 可自定义反代地址
+  # timeout: 30.0                            # HTTP 请求超时 (秒)
+
+

@@ -1,11 +1,13 @@
 # Webhook Pusher
 
-通用 Webhook 消息推送服务 — 通过 HTTP Webhook 调用发送邮件（SMTP）和 Telegram 消息，预留 Discord 等渠道扩展接口。
+通用 Webhook 消息推送服务 — 通过 HTTP Webhook 调用发送邮件（SMTP）、Telegram 和 Discord 消息，支持插件式扩展更多渠道。
 
 ## ✨ 功能特性
 
 - **邮件推送**：基于 SMTP 异步发送（aiosmtplib），支持 SSL / STARTTLS
 - **Telegram 推送**：基于 Telegram Bot API 异步发送消息，支持 HTML / MarkdownV2 格式
+- **Discord Webhook 推送**：基于 Discord Webhook 异步发送消息，支持 Markdown 与 Embed 富文本卡片、多 Webhook 及别名路由
+- **Discord Bot 推送**：基于 Discord Bot API 异步发送消息，支持向服务器频道（`channel_id`）或指定用户私信（`user_id`）推送
 - **身份验证**：Bearer Token 认证，防止接口被滥用
 - **多渠道架构**：抽象 Notifier 基类，插件式注册新渠道
 - **配置驱动**：YAML 配置文件，修改无需改代码
@@ -33,7 +35,8 @@ webhook-pusher/
     ├── base.py                 # Notifier 抽象基类 + 统一消息模型
     ├── email_notifier.py       # SMTP 邮件通知器
     ├── telegram_notifier.py    # Telegram Bot 通知器
-    └── discord_notifier.py     # Discord 通知器 (占位)
+    ├── discord_notifier.py     # Discord Webhook 通知器
+    └── discord_bot_notifier.py # Discord Bot (机器人) 通知器
 ```
 
 ## 🚀 快速开始
@@ -74,6 +77,48 @@ telegram:
 > **获取 Bot Token**：在 Telegram 中搜索 `@BotFather`，发送 `/newbot` 创建 Bot 后获取。
 >
 > **获取 chat_id**：先给你的 Bot 发一条消息，然后访问 `https://api.telegram.org/bot<token>/getUpdates`，在返回的 JSON 中找到 `chat.id`。
+
+#### 启用 Discord Webhook 推送（可选）
+
+在 `config.yaml` 中配置 `discord_webhook` 段：
+
+```yaml
+discord_webhook:
+  enabled: true
+  # 默认 Webhook URL 列表（调用时 recipient 留空或填 "default" 会自动推送到此处所有地址）
+  webhook_urls:
+    - "https://discord.com/api/webhooks/xxx/yyy"
+  # 也可配置命名别名，调用时传入 recipient: "alerts" 即可路由到对应 Webhook
+  webhooks:
+    alerts: "https://discord.com/api/webhooks/xxx/yyy"
+    general: "https://discord.com/api/webhooks/aaa/bbb"
+  username: "Webhook Pusher"      # 覆盖 Webhook 默认显示名称（可选）
+  avatar_url: ""                  # 覆盖 Webhook 默认头像 URL（可选）
+  use_embed: false                # 是否默认以 Embed 卡片形式发送
+  embed_color: "#5865F2"          # Embed 卡片颜色（支持十六进制如 "#5865F2" 或十进制整数）
+  # timeout: 30.0                 # 请求超时 (秒)
+```
+
+> **获取 Discord Webhook URL**：进入 Discord 频道设置 → **整合 (Integrations)** → **Webhooks** → **新建 Webhook** → 点击 **复制 Webhook URL**。
+
+#### 启用 Discord Bot 机器人推送（可选）
+
+在 `config.yaml` 中配置 `discord_bot` 段：
+
+```yaml
+discord_bot:
+  enabled: true
+  bot_token: "MTIzNDU2Nzg5MDEyMzQ1Njc4.XXXXXX.YYYYYYYYYYYYYYYY"
+  use_embed: false                # 是否默认以 Embed 卡片形式发送
+  embed_color: "#5865F2"          # Embed 卡片颜色（支持十六进制如 "#5865F2" 或十进制整数）
+  # api_base: "https://discord.com/api/v10"  # 可自定义反代地址
+  # timeout: 30.0                            # 请求超时 (秒)
+```
+
+> **配置 Discord Bot**：
+> 1. 前往 [Discord Developer Portal](https://discord.com/developers/applications) 创建应用，在 **Bot** 页面获取 `Bot Token`。
+> 2. 在 **OAuth2 → URL Generator** 勾选 `bot`（及 `Send Messages` 权限），生成邀请链接将机器人拉入你的服务器。
+> 3. 在 Discord 客户端设置 → **高级** 中开启 **开发者模式**，右键点击频道或用户即可复制 `频道 ID` 或 `用户 ID`。
 
 ---
 
@@ -175,6 +220,52 @@ curl -X POST http://localhost:8000/push/telegram \
 
 > `recipient` 可以是数字 `chat_id`（如 `"123456789"`）或频道用户名（如 `"@mychannel"`）。
 
+#### 发送 Discord Webhook 消息（快捷接口）
+
+```bash
+curl -X POST http://localhost:8000/push/discord/webhook \
+  -H "Authorization: Bearer your-secret-token-here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "recipient": "https://discord.com/api/webhooks/xxx/yyy",
+    "subject": "系统告警",
+    "body": "服务运行状态异常\\n请及时检查！",
+    "use_embed": true,
+    "embed_color": "#5865F2"
+  }'
+```
+
+> `recipient` 可以是完整的 Discord Webhook URL、`config.yaml` 中配置的 `webhooks` 别名（如 `"alerts"`），或留空 / 填 `"default"`（自动使用 `config.yaml` 中的 `webhook_urls`）。
+
+#### 发送 Discord Bot 机器人消息（快捷接口）
+
+向指定服务器频道发送消息（`target_type` 默认为 `"channel"`）：
+
+```bash
+curl -X POST http://localhost:8000/push/discord/bot \
+  -H "Authorization: Bearer your-secret-token-here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "recipient": "123456789012345678",
+    "subject": "频道通知",
+    "body": "部署任务已完成\\n耗时 42 秒",
+    "use_embed": true
+  }'
+```
+
+向指定用户发送私信（DM，可通过 `user:<用户ID>` 前缀或设置 `"target_type": "user"`）：
+
+```bash
+curl -X POST http://localhost:8000/push/discord/bot \
+  -H "Authorization: Bearer your-secret-token-here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "recipient": "user:987654321098765432",
+    "subject": "私信提醒",
+    "body": "你好！这是一条来自机器人的私信。"
+  }'
+```
+
 #### 通用推送接口（指定渠道）
 
 ```bash
@@ -211,6 +302,8 @@ curl http://localhost:8000/health
 | `POST` | `/push` | ✅ | 通用推送，通过 `channel` 字段指定渠道 |
 | `POST` | `/push/email` | ✅ | 快捷邮件推送 |
 | `POST` | `/push/telegram` | ✅ | 快捷 Telegram 推送 |
+| `POST` | `/push/discord/webhook` | ✅ | 快捷 Discord Webhook 推送 |
+| `POST` | `/push/discord/bot` | ✅ | 快捷 Discord Bot 机器人推送（频道消息 / 私信） |
 
 ### 请求参数
 
@@ -218,9 +311,9 @@ curl http://localhost:8000/health
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `channel` | string | `/push` 必填 | 推送渠道：`email` / `telegram` / `discord` |
-| `recipient` | string | ✅ | 收件人邮箱地址 / chat_id / webhook URL |
-| `subject` | string | ❌ | 标题（邮件主题、Telegram 加粗标题等） |
+| `channel` | string | `/push` 必填 | 推送渠道：`email` / `telegram` / `discord_webhook` / `discord_bot` |
+| `recipient` | string | ✅（`discord_webhook` 有默认配置时可省） | 邮箱地址 / Telegram `chat_id` / Discord Webhook URL 或别名 / Discord `channel_id` 或 `user:<user_id>` |
+| `subject` | string | ❌ | 标题（邮件主题、Telegram/Discord 加粗标题或 Embed 标题） |
 | `body` | string | ✅ | 正文，`\n` 会被自动转为换行 |
 
 **Telegram 特有字段（`/push/telegram` 接口）：**
@@ -229,6 +322,25 @@ curl http://localhost:8000/health
 |------|------|------|------|
 | `disable_notification` | bool | `false` | 静默发送（无提示音） |
 | `disable_web_page_preview` | bool | `false` | 禁用消息中链接的预览 |
+
+**Discord Webhook 特有字段（`/push/discord/webhook` 接口）：**
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `username` | string | 遵循配置 | 覆盖 Webhook 默认显示名称 |
+| `avatar_url` | string | 遵循配置 | 覆盖 Webhook 默认头像 URL |
+| `use_embed` | bool | 遵循配置 | 是否以 Embed 富文本卡片形式发送 |
+| `embed_color` | string / int | `"#5865F2"` | Embed 卡片侧边栏颜色（十六进制或十进制整数） |
+| `tts` | bool | `false` | 是否启用语音朗读（TTS） |
+
+**Discord Bot 特有字段（`/push/discord/bot` 接口）：**
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `target_type` | string | `"channel"` | 目标类型：`"channel"`（频道消息）或 `"user"` / `"dm"`（用户私信）；也可直接在 `recipient` 传 `"user:<ID>"` |
+| `use_embed` | bool | 遵循配置 | 是否以 Embed 富文本卡片形式发送 |
+| `embed_color` | string / int | `"#5865F2"` | Embed 卡片侧边栏颜色（十六进制或十进制整数） |
+| `tts` | bool | `false` | 是否启用语音朗读（TTS） |
 
 ### 认证方式
 
