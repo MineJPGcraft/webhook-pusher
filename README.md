@@ -5,6 +5,7 @@
 ## ✨ 功能特性
 
 - **邮件推送**：基于 SMTP 异步发送（aiosmtplib），支持 SSL / STARTTLS
+- **Cloudflare 邮件推送**：基于 Cloudflare Email Service REST API 异步发送邮件
 - **Telegram 推送**：基于 Telegram Bot API 异步发送消息，支持 HTML / MarkdownV2 格式
 - **Discord Webhook 推送**：基于 Discord Webhook 异步发送消息，支持 Markdown 与 Embed 富文本卡片、多 Webhook 及别名路由
 - **Discord Bot 推送**：基于 Discord Bot API 异步发送消息，支持向服务器频道（`channel_id`）或指定用户私信（`user_id`）推送
@@ -32,11 +33,12 @@ webhook-pusher/
 │   └── server.py               # FastAPI 应用与路由
 └── notifiers/
     ├── __init__.py
-    ├── base.py                 # Notifier 抽象基类 + 统一消息模型
-    ├── email_notifier.py       # SMTP 邮件通知器
-    ├── telegram_notifier.py    # Telegram Bot 通知器
-    ├── discord_notifier.py     # Discord Webhook 通知器
-    └── discord_bot_notifier.py # Discord Bot (机器人) 通知器
+    ├── base.py                      # Notifier 抽象基类 + 统一消息模型
+    ├── email_notifier.py            # SMTP 邮件通知器
+    ├── cloudflare_email_notifier.py # Cloudflare Email Service 邮件通知器
+    ├── telegram_notifier.py         # Telegram Bot 通知器
+    ├── discord_notifier.py          # Discord Webhook 通知器
+    └── discord_bot_notifier.py      # Discord Bot (机器人) 通知器
 ```
 
 ## 🚀 快速开始
@@ -59,6 +61,21 @@ email:
   password: "your-app-password"   # Gmail 需使用应用专用密码
   sender: "you@gmail.com"
   sender_name: "Webhook Pusher"
+```
+
+#### 启用 Cloudflare Email Service 推送（可选）
+
+在 `config.yaml` 中配置 `cloudflare_email` 段：
+
+```yaml
+cloudflare_email:
+  enabled: true
+  account_id: "your-cloudflare-account-id"
+  api_token: "your-cloudflare-api-token"  # 需具备 Email Sending 权限
+  sender: "you@yourdomain.com"            # 域名需已在 Cloudflare Email Service 验证
+  sender_name: "Webhook Pusher"
+  # api_base: "https://api.cloudflare.com/client/v4"  # 可自定义反代地址
+  # timeout: 30.0                                      # 请求超时 (秒)
 ```
 
 #### 启用 Telegram 推送（可选）
@@ -205,6 +222,19 @@ curl -X POST http://localhost:8000/push/email \
   }'
 ```
 
+#### 通过 Cloudflare Email Service 发送邮件（快捷接口）
+
+```bash
+curl -X POST http://localhost:8000/push/cloudflare/email \
+  -H "Authorization: Bearer your-secret-token-here" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "recipient": "to@example.com",
+    "subject": "测试邮件",
+    "body": "你好！\n这是通过 Cloudflare Email Service 发送的内容。"
+  }'
+```
+
 #### 发送 Telegram 消息（快捷接口）
 
 ```bash
@@ -301,6 +331,7 @@ curl http://localhost:8000/health
 | `GET` | `/channels` | ✅ | 查看当前启用的推送渠道 |
 | `POST` | `/push` | ✅ | 通用推送，通过 `channel` 字段指定渠道 |
 | `POST` | `/push/email` | ✅ | 快捷邮件推送 |
+| `POST` | `/push/cloudflare/email` | ✅ | 快捷 Cloudflare Email Service 邮件推送 |
 | `POST` | `/push/telegram` | ✅ | 快捷 Telegram 推送 |
 | `POST` | `/push/discord/webhook` | ✅ | 快捷 Discord Webhook 推送 |
 | `POST` | `/push/discord/bot` | ✅ | 快捷 Discord Bot 机器人推送（频道消息 / 私信） |
@@ -311,7 +342,7 @@ curl http://localhost:8000/health
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `channel` | string | `/push` 必填 | 推送渠道：`email` / `telegram` / `discord_webhook` / `discord_bot` |
+| `channel` | string | `/push` 必填 | 推送渠道：`email` / `cloudflare_email` / `telegram` / `discord_webhook` / `discord_bot` |
 | `recipient` | string | ✅（`discord_webhook` 有默认配置时可省） | 邮箱地址 / Telegram `chat_id` / Discord Webhook URL 或别名 / Discord `channel_id` 或 `user:<user_id>` |
 | `subject` | string | ❌ | 标题（邮件主题、Telegram/Discord 加粗标题或 Embed 标题） |
 | `body` | string | ✅ | 正文，`\n` 会被自动转为换行 |

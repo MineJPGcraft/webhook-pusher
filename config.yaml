@@ -24,6 +24,17 @@ email:
   sender: "user@example.com"      # 默认发件人地址
   sender_name: "Webhook Pusher"   # 发件人显示名称
 
+# Cloudflare Email Service 配置 (对应渠道: cloudflare_email，快捷接口: /push/cloudflare/email)
+# 文档: https://developers.cloudflare.com/email-service/api/send-emails/rest-api/
+cloudflare_email:
+  enabled: false
+  account_id: ""                  # Cloudflare Account ID
+  api_token: ""                   # Cloudflare API Token (需具备 Email Sending 权限)
+  sender: "user@example.com"      # 默认发件人地址 (域名需已在 Cloudflare Email Service 接入并验证)
+  sender_name: "Webhook Pusher"   # 发件人显示名称
+  # api_base: "https://api.cloudflare.com/client/v4"  # 可自定义反代地址
+  # timeout: 30.0                 # HTTP 请求超时 (秒)
+
 # Telegram 配置
 # 获取 Bot Token: 在 Telegram 中搜索 @BotFather，创建 Bot 后获取
 # 获取 chat_id:  与你的 Bot 对话后访问 https://api.telegram.org/bot<token>/getUpdates

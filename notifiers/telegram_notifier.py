@@ -92,6 +92,13 @@ class TelegramNotifier(BaseNotifier):
     def _build_payload(self, message: NotificationMessage) -> dict[str, Any]:
         """构建 Telegram API 请求体"""
         text = self._build_text(message)
+        if len(text) > TELEGRAM_MSG_LIMIT:
+            logger.warning(
+                "消息长度 %d 超过 Telegram 限制 %d，将截断",
+                len(text), TELEGRAM_MSG_LIMIT,
+            )
+            text = text[:TELEGRAM_MSG_LIMIT]
+
         payload: dict[str, Any] = {
             "chat_id": message.recipient,
             "text": text,
@@ -118,13 +125,6 @@ class TelegramNotifier(BaseNotifier):
         """异步发送 Telegram 消息"""
         if not self.bot_token:
             return {"success": False, "detail": "Telegram bot_token 未配置"}
-
-        text = self._build_text(message)
-        if len(text) > TELEGRAM_MSG_LIMIT:
-            logger.warning(
-                "消息长度 %d 超过 Telegram 限制 %d，将截断",
-                len(text), TELEGRAM_MSG_LIMIT,
-            )
 
         payload = self._build_payload(message)
         client = self._get_client()

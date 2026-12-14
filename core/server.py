@@ -4,6 +4,7 @@ FastAPI的应用与服务路由
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import logging
 from typing import Any
 
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from core.auth import verify_token
 from core.config import get_config_section, load_config
 from notifiers.base import BaseNotifier, NotificationMessage
+from notifiers.cloudflare_email_notifier import CloudflareEmailNotifier
 from notifiers.email_notifier import EmailNotifier
 from notifiers.telegram_notifier import TelegramNotifier
 from notifiers.discord_notifier import DiscordWebhookNotifier
@@ -28,7 +30,7 @@ class PushRequest(BaseModel):
 
     channel: str = Field(
         "email",
-        description="推送渠道: email / telegram / discord_webhook / discord_bot",
+        description="推送渠道: email / cloudflare_email / telegram / discord_webhook / discord_bot",
     )
     recipient: str = Field(
         "",
@@ -44,6 +46,10 @@ class EmailPushRequest(BaseModel):
     recipient: str = Field(..., description="收件人邮箱地址")
     subject: str = Field("", description="邮件主题")
     body: str = Field(..., description="邮件正文，支持 \\n 换行")
+
+
+class CloudflareEmailPushRequest(EmailPushRequest):
+    """快捷 Cloudflare 邮件推送请求 (无需指定 channel)"""
 
 
 class TelegramPushRequest(BaseModel):
@@ -136,6 +142,12 @@ def init_notifiers() -> None:
     if email_notifier:
         registry.register(email_notifier)
 
+    cloudflare_email_notifier = CloudflareEmailNotifier.from_config(
+        config.get("cloudflare_email", {})
+    )
+    if cloudflare_email_notifier:
+        registry.register(cloudflare_email_notifier)
+
     telegram_notifier = TelegramNotifier.from_config(config.get("telegram", {}))
     if telegram_notifier:
         registry.register(telegram_notifier)
@@ -150,24 +162,25 @@ def init_notifiers() -> None:
         registry.register(discord_bot_notifier)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """应用生命周期管理：启动时初始化通知器，关闭时释放资源"""
+    init_notifiers()
+    logger.info("可用推送渠道: %s", registry.list_channels())
+    try:
+        yield
+    finally:
+        await registry.close_all()
+
+
 #  声明 FastAPI 应用
 
 app = FastAPI(
     title="Webhook Pusher",
     description="通用 Webhook 消息推送服务 — 支持邮件、Telegram、Discord 等多渠道",
     version="1.0.0",
+    lifespan=lifespan,
 )
-
-
-@app.on_event("startup")
-async def _startup():
-    init_notifiers()
-    logger.info("可用推送渠道: %s", registry.list_channels())
-
-
-@app.on_event("shutdown")
-async def _shutdown():
-    await registry.close_all()
 
 
 #  路由
@@ -190,7 +203,7 @@ async def push(req: PushRequest, token: str = Depends(verify_token)):
     """
     通用推送接口 — 根据 channel 字段路由到对应通知器。
 
-    支持的 channel: email, telegram, discord_webhook, discord_bot
+    支持的 channel: email, cloudflare_email, telegram, discord_webhook, discord_bot
     """
     notifier = registry.get(req.channel)
     if notifier is None:
@@ -218,6 +231,38 @@ async def push(req: PushRequest, token: str = Depends(verify_token)):
     )
 
 
+async def _send_via_channel(
+    channel: str,
+    recipient: str,
+    subject: str,
+    body: str,
+    disabled_detail: str,
+    extra: dict[str, Any] | None = None,
+) -> PushResponse:
+    """统一执行渠道查找、换行处理、消息发送与响应封装"""
+    notifier = registry.get(channel)
+    if notifier is None:
+        return PushResponse(
+            success=False,
+            channel=channel,
+            detail=disabled_detail,
+        )
+
+    message = NotificationMessage(
+        recipient=recipient,
+        subject=subject,
+        body=body.replace("\\n", "\n"),
+        extra=extra or {},
+    )
+    result = await notifier.send(message)
+    return PushResponse(
+        success=result.get("success", False),
+        channel=channel,
+        detail=result.get("detail", ""),
+        results=[result],
+    )
+
+
 @app.post("/push/email", response_model=PushResponse)
 async def push_email(req: EmailPushRequest, token: str = Depends(verify_token)):
     """
@@ -230,28 +275,35 @@ async def push_email(req: EmailPushRequest, token: str = Depends(verify_token)):
             "body": "邮件正文\\n第二行"
         }
     """
-    notifier = registry.get("email")
-    if notifier is None:
-        return PushResponse(
-            success=False,
-            channel="email",
-            detail="邮件推送未启用，请在 config.yaml 中配置 email.enabled=true",
-        )
-
-    body = req.body.replace("\\n", "\n")
-
-    message = NotificationMessage(
+    return await _send_via_channel(
+        channel="email",
         recipient=req.recipient,
         subject=req.subject,
-        body=body,
+        body=req.body,
+        disabled_detail="邮件推送未启用，请在 config.yaml 中配置 email.enabled=true",
     )
 
-    result = await notifier.send(message)
-    return PushResponse(
-        success=result.get("success", False),
-        channel="email",
-        detail=result.get("detail", ""),
-        results=[result],
+
+@app.post("/push/cloudflare/email", response_model=PushResponse)
+async def push_cloudflare_email(
+    req: CloudflareEmailPushRequest, token: str = Depends(verify_token)
+):
+    """
+    快捷 Cloudflare 邮件推送接口 — 无需指定 channel，通过 Cloudflare Email Service 发送邮件。
+
+    请求体:
+        {
+            "recipient": "to@example.com",
+            "subject": "邮件标题",
+            "body": "邮件正文\\n第二行"
+        }
+    """
+    return await _send_via_channel(
+        channel="cloudflare_email",
+        recipient=req.recipient,
+        subject=req.subject,
+        body=req.body,
+        disabled_detail="Cloudflare 邮件推送未启用，请在 config.yaml 中配置 cloudflare_email.enabled=true 及凭据",
     )
 
 
