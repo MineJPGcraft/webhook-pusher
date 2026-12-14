@@ -10,12 +10,13 @@ API 文档:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 import httpx
 
-from .base import BaseNotifier, NotificationMessage
+from .base import BaseNotifier, NotificationMessage, parse_recipients
 from .discord_notifier import (
     DEFAULT_EMBED_COLOR,
     DISCORD_CONTENT_LIMIT,
@@ -207,26 +208,21 @@ class DiscordBotNotifier(BaseNotifier):
 
         return None, f"创建 Discord 私信频道失败 [{err_code}]: {err_msg}"
 
-    # 核心发送实现
-
-    async def send(self, message: NotificationMessage) -> dict[str, Any]:
-        """异步发送 Discord Bot 消息（频道或私信）"""
-        if not self.bot_token:
-            return {"success": False, "detail": "Discord Bot bot_token 未配置"}
-
-        target_type, target_id = self._parse_recipient(
-            message.recipient,
-            message.extra.get("target_type", ""),
-        )
-
+    async def _send_single(
+        self,
+        recipient: str,
+        payload: dict[str, Any],
+        extra_target_type: str,
+    ) -> dict[str, Any]:
+        """向单个 Discord 频道或用户发送消息"""
+        target_type, target_id = self._parse_recipient(recipient, extra_target_type)
         if not target_id:
             return {
                 "success": False,
                 "detail": "recipient 不能为空，请传入 Discord channel_id 或 user:<user_id>",
-                "recipient": message.recipient,
+                "recipient": recipient,
             }
 
-        payload = self._build_payload(message)
         client = self._get_client()
 
         try:
@@ -240,7 +236,7 @@ class DiscordBotNotifier(BaseNotifier):
                     return {
                         "success": False,
                         "detail": err_detail,
-                        "recipient": message.recipient,
+                        "recipient": recipient,
                         "target_type": "user",
                     }
             else:
@@ -259,7 +255,7 @@ class DiscordBotNotifier(BaseNotifier):
                 return {
                     "success": True,
                     "detail": "Discord Bot 消息发送成功",
-                    "recipient": message.recipient,
+                    "recipient": recipient,
                     "target_type": target_type,
                     "channel_id": channel_id,
                     "message_id": msg_id,
@@ -275,12 +271,12 @@ class DiscordBotNotifier(BaseNotifier):
 
                 logger.error(
                     "Discord Bot 消息发送失败 -> recipient=%s, status=%s, code=%s, msg=%s",
-                    message.recipient, resp.status_code, err_code, err_msg,
+                    recipient, resp.status_code, err_code, err_msg,
                 )
                 return {
                     "success": False,
                     "detail": f"Discord Bot 发送失败 [{err_code}]: {err_msg}",
-                    "recipient": message.recipient,
+                    "recipient": recipient,
                     "target_type": target_type,
                     "error_code": err_code,
                 }
@@ -290,22 +286,54 @@ class DiscordBotNotifier(BaseNotifier):
             return {
                 "success": False,
                 "detail": f"Discord Bot API 请求超时 ({self.timeout}s)",
-                "recipient": message.recipient,
+                "recipient": recipient,
             }
         except httpx.ConnectError as e:
             logger.error("Discord Bot API 连接失败: %s", e)
             return {
                 "success": False,
                 "detail": f"Discord Bot API 连接失败: {e}",
-                "recipient": message.recipient,
+                "recipient": recipient,
             }
         except Exception as e:
             logger.error("Discord Bot 消息发送异常: %s", e, exc_info=True)
             return {
                 "success": False,
                 "detail": f"Discord Bot 发送异常: {e}",
+                "recipient": recipient,
+            }
+
+    # 核心发送实现
+
+    async def send(self, message: NotificationMessage) -> dict[str, Any]:
+        """异步发送 Discord Bot 消息（支持多个频道或用户私信）"""
+        if not self.bot_token:
+            return {"success": False, "detail": "Discord Bot bot_token 未配置"}
+
+        recipients = parse_recipients(message.recipient)
+        if not recipients:
+            return {
+                "success": False,
+                "detail": "recipient 不能为空，请传入 Discord channel_id 或 user:<user_id>",
                 "recipient": message.recipient,
             }
+
+        payload = self._build_payload(message)
+        extra_target_type = message.extra.get("target_type", "")
+
+        if len(recipients) == 1:
+            return await self._send_single(recipients[0], payload, extra_target_type)
+
+        sub_results = await asyncio.gather(
+            *(self._send_single(target, payload, extra_target_type) for target in recipients)
+        )
+        succeeded = sum(1 for r in sub_results if r.get("success"))
+        total = len(sub_results)
+        return {
+            "success": succeeded == total,
+            "detail": f"Discord Bot 批量发送完成: {succeeded}/{total} 成功",
+            "results": list(sub_results),
+        }
 
     async def close(self) -> None:
         """关闭 httpx 客户端连接池"""

@@ -9,11 +9,15 @@ import logging
 from typing import Any
 
 from fastapi import Depends, FastAPI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.auth import verify_token
 from core.config import get_config_section, load_config
-from notifiers.base import BaseNotifier, NotificationMessage
+from notifiers.base import (
+    BaseNotifier,
+    NotificationMessage,
+    normalize_email_send_mode,
+)
 from notifiers.cloudflare_email_notifier import CloudflareEmailNotifier
 from notifiers.email_notifier import EmailNotifier
 from notifiers.telegram_notifier import TelegramNotifier
@@ -32,20 +36,41 @@ class PushRequest(BaseModel):
         "email",
         description="推送渠道: email / cloudflare_email / telegram / discord_webhook / discord_bot",
     )
-    recipient: str = Field(
+    recipient: str | list[str] = Field(
         "",
-        description="收件人/目标地址 (Discord Webhook 配置了默认 webhook_urls 时可留空)",
+        description="收件人/目标地址，支持单个字符串、逗号/分号分隔字符串或字符串数组 (Discord Webhook 配置了默认 webhook_urls 时可留空)",
     )
     subject: str = Field("", description="标题 (邮件主题、消息标题等)")
     body: str = Field(..., description="正文内容，支持 \\n 换行")
+    send_mode: str = Field(
+        "separate",
+        description="邮件发送模式 (仅 email / cloudflare_email 生效): separate (默认，多次分别发送) / group (群发) / bcc (密送)",
+    )
+
+    @field_validator("send_mode")
+    @classmethod
+    def _validate_send_mode(cls, value: str) -> str:
+        return normalize_email_send_mode(value)
 
 
 class EmailPushRequest(BaseModel):
     """快捷邮件推送请求 (无需指定 channel)"""
 
-    recipient: str = Field(..., description="收件人邮箱地址")
+    recipient: str | list[str] = Field(
+        ...,
+        description="收件人邮箱地址，支持单个字符串、逗号/分号分隔字符串或字符串数组",
+    )
     subject: str = Field("", description="邮件主题")
     body: str = Field(..., description="邮件正文，支持 \\n 换行")
+    send_mode: str = Field(
+        "separate",
+        description="多收件人发送模式: separate (默认，多次分别发送) / group (群发) / bcc (密送)",
+    )
+
+    @field_validator("send_mode")
+    @classmethod
+    def _validate_send_mode(cls, value: str) -> str:
+        return normalize_email_send_mode(value)
 
 
 class CloudflareEmailPushRequest(EmailPushRequest):
@@ -55,7 +80,10 @@ class CloudflareEmailPushRequest(EmailPushRequest):
 class TelegramPushRequest(BaseModel):
     """快捷 Telegram 推送请求 (无需指定 channel)"""
 
-    recipient: str = Field(..., description="目标 chat_id (数字 ID 或 @channelusername)")
+    recipient: str | list[str] = Field(
+        ...,
+        description="目标 chat_id (数字 ID 或 @channelusername)，支持单个或多个",
+    )
     subject: str = Field("", description="消息标题 (加粗显示)")
     body: str = Field(..., description="消息正文，支持 \\n 换行")
     disable_notification: bool = Field(False, description="静默发送 (无提示音)")
@@ -65,9 +93,9 @@ class TelegramPushRequest(BaseModel):
 class DiscordWebhookPushRequest(BaseModel):
     """快捷 Discord Webhook 推送请求 (无需指定 channel)"""
 
-    recipient: str = Field(
+    recipient: str | list[str] = Field(
         "",
-        description="Discord Webhook URL、配置中的别名；留空或填 default 则使用配置文件中的 webhook_urls",
+        description="Discord Webhook URL、配置中的别名，支持单个或多个；留空或填 default 则使用配置文件中的 webhook_urls",
     )
     subject: str = Field("", description="消息标题 (加粗显示或作为 Embed 标题)")
     body: str = Field(..., description="消息正文，支持 \\n 换行及 Discord Markdown")
@@ -81,9 +109,9 @@ class DiscordWebhookPushRequest(BaseModel):
 class DiscordBotPushRequest(BaseModel):
     """快捷 Discord Bot (机器人) 推送请求 (无需指定 channel)"""
 
-    recipient: str = Field(
+    recipient: str | list[str] = Field(
         ...,
-        description="目标频道 ID (如 '123456789') 或用户 ID (如 'user:123456789'，或配合 target_type='user' 发送私信)",
+        description="目标频道 ID (如 '123456789') 或用户 ID (如 'user:123456789'，或配合 target_type='user' 发送私信)，支持单个或多个",
     )
     target_type: str = Field(
         "channel",
@@ -198,42 +226,9 @@ async def list_channels(token: str = Depends(verify_token)):
     return {"channels": registry.list_channels()}
 
 
-@app.post("/push", response_model=PushResponse)
-async def push(req: PushRequest, token: str = Depends(verify_token)):
-    """
-    通用推送接口 — 根据 channel 字段路由到对应通知器。
-
-    支持的 channel: email, cloudflare_email, telegram, discord_webhook, discord_bot
-    """
-    notifier = registry.get(req.channel)
-    if notifier is None:
-        return PushResponse(
-            success=False,
-            channel=req.channel,
-            detail=f"不支持的推送渠道: {req.channel}，可用: {registry.list_channels()}",
-        )
-
-    # 处理转义符换行: 将字面量 \n 转为实际换行
-    body = req.body.replace("\\n", "\n")
-
-    message = NotificationMessage(
-        recipient=req.recipient,
-        subject=req.subject,
-        body=body,
-    )
-
-    result = await notifier.send(message)
-    return PushResponse(
-        success=result.get("success", False),
-        channel=req.channel,
-        detail=result.get("detail", ""),
-        results=[result],
-    )
-
-
 async def _send_via_channel(
     channel: str,
-    recipient: str,
+    recipient: str | list[str],
     subject: str,
     body: str,
     disabled_detail: str,
@@ -255,11 +250,30 @@ async def _send_via_channel(
         extra=extra or {},
     )
     result = await notifier.send(message)
+    nested_results = result.get("results")
+    results = nested_results if isinstance(nested_results, list) else [result]
     return PushResponse(
         success=result.get("success", False),
         channel=channel,
         detail=result.get("detail", ""),
-        results=[result],
+        results=results,
+    )
+
+
+@app.post("/push", response_model=PushResponse)
+async def push(req: PushRequest, token: str = Depends(verify_token)):
+    """
+    通用推送接口 — 根据 channel 字段路由到对应通知器。
+
+    支持的 channel: email, cloudflare_email, telegram, discord_webhook, discord_bot
+    """
+    return await _send_via_channel(
+        channel=req.channel,
+        recipient=req.recipient,
+        subject=req.subject,
+        body=req.body,
+        disabled_detail=f"不支持的推送渠道: {req.channel}，可用: {registry.list_channels()}",
+        extra={"send_mode": req.send_mode},
     )
 
 
@@ -272,7 +286,8 @@ async def push_email(req: EmailPushRequest, token: str = Depends(verify_token)):
         {
             "recipient": "to@example.com",
             "subject": "邮件标题",
-            "body": "邮件正文\\n第二行"
+            "body": "邮件正文\\n第二行",
+            "send_mode": "separate"
         }
     """
     return await _send_via_channel(
@@ -281,6 +296,7 @@ async def push_email(req: EmailPushRequest, token: str = Depends(verify_token)):
         subject=req.subject,
         body=req.body,
         disabled_detail="邮件推送未启用，请在 config.yaml 中配置 email.enabled=true",
+        extra={"send_mode": req.send_mode},
     )
 
 
@@ -295,7 +311,8 @@ async def push_cloudflare_email(
         {
             "recipient": "to@example.com",
             "subject": "邮件标题",
-            "body": "邮件正文\\n第二行"
+            "body": "邮件正文\\n第二行",
+            "send_mode": "separate"
         }
     """
     return await _send_via_channel(
@@ -304,6 +321,7 @@ async def push_cloudflare_email(
         subject=req.subject,
         body=req.body,
         disabled_detail="Cloudflare 邮件推送未启用，请在 config.yaml 中配置 cloudflare_email.enabled=true 及凭据",
+        extra={"send_mode": req.send_mode},
     )
 
 
@@ -324,33 +342,18 @@ async def push_telegram(req: TelegramPushRequest, token: str = Depends(verify_to
     recipient 可以是:
         - 数字 chat_id (如 "123456789")
         - 频道用户名 (如 "@mychannel")
+        - 多个目标 (数组或逗号分隔字符串)
     """
-    notifier = registry.get("telegram")
-    if notifier is None:
-        return PushResponse(
-            success=False,
-            channel="telegram",
-            detail="Telegram 推送未启用，请在 config.yaml 中配置 telegram.enabled=true 及 bot_token",
-        )
-
-    body = req.body.replace("\\n", "\n")
-
-    message = NotificationMessage(
+    return await _send_via_channel(
+        channel="telegram",
         recipient=req.recipient,
         subject=req.subject,
-        body=body,
+        body=req.body,
+        disabled_detail="Telegram 推送未启用，请在 config.yaml 中配置 telegram.enabled=true 及 bot_token",
         extra={
             "disable_notification": req.disable_notification,
             "disable_web_page_preview": req.disable_web_page_preview,
         },
-    )
-
-    result = await notifier.send(message)
-    return PushResponse(
-        success=result.get("success", False),
-        channel="telegram",
-        detail=result.get("detail", ""),
-        results=[result],
     )
 
 
@@ -374,24 +377,16 @@ async def push_discord_webhook(
         }
 
     recipient 可以是:
-        - 完整的 Discord Webhook URL
-        - config.yaml 中配置的 webhooks 别名
+        - 完整的 Discord Webhook URL (单个或多个)
+        - config.yaml 中配置的 webhooks 别名 (单个或多个)
         - 留空或 "default" (自动使用 config.yaml 中的 webhook_urls)
     """
-    notifier = registry.get("discord_webhook")
-    if notifier is None:
-        return PushResponse(
-            success=False,
-            channel="discord_webhook",
-            detail="Discord Webhook 推送未启用，请在 config.yaml 中配置 discord_webhook.enabled=true",
-        )
-
-    body = req.body.replace("\\n", "\n")
-
-    message = NotificationMessage(
+    return await _send_via_channel(
+        channel="discord_webhook",
         recipient=req.recipient,
         subject=req.subject,
-        body=body,
+        body=req.body,
+        disabled_detail="Discord Webhook 推送未启用，请在 config.yaml 中配置 discord_webhook.enabled=true",
         extra={
             "username": req.username,
             "avatar_url": req.avatar_url,
@@ -399,14 +394,6 @@ async def push_discord_webhook(
             "embed_color": req.embed_color,
             "tts": req.tts,
         },
-    )
-
-    result = await notifier.send(message)
-    return PushResponse(
-        success=result.get("success", False),
-        channel="discord_webhook",
-        detail=result.get("detail", ""),
-        results=[result],
     )
 
 
@@ -431,35 +418,20 @@ async def push_discord_bot(
     recipient 与 target_type 说明:
         - 发送到服务器频道: recipient 传 channel_id，target_type="channel" (默认)
         - 发送用户私信 (DM): recipient 传 "user:<user_id>" (或 "dm:<user_id>")，或设置 target_type="user"
+        - 支持传入数组或逗号分隔字符串一次发送给多个频道或用户
     """
-    notifier = registry.get("discord_bot")
-    if notifier is None:
-        return PushResponse(
-            success=False,
-            channel="discord_bot",
-            detail="Discord Bot 推送未启用，请在 config.yaml 中配置 discord_bot.enabled=true 及 bot_token",
-        )
-
-    body = req.body.replace("\\n", "\n")
-
-    message = NotificationMessage(
+    return await _send_via_channel(
+        channel="discord_bot",
         recipient=req.recipient,
         subject=req.subject,
-        body=body,
+        body=req.body,
+        disabled_detail="Discord Bot 推送未启用，请在 config.yaml 中配置 discord_bot.enabled=true 及 bot_token",
         extra={
             "target_type": req.target_type,
             "use_embed": req.use_embed,
             "embed_color": req.embed_color,
             "tts": req.tts,
         },
-    )
-
-    result = await notifier.send(message)
-    return PushResponse(
-        success=result.get("success", False),
-        channel="discord_bot",
-        detail=result.get("detail", ""),
-        results=[result],
     )
 
 

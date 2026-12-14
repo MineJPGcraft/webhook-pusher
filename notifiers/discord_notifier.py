@@ -7,6 +7,7 @@ API 文档: https://discord.com/developers/docs/resources/webhook#execute-webhoo
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -14,7 +15,7 @@ from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 
 import httpx
 
-from .base import BaseNotifier, NotificationMessage
+from .base import BaseNotifier, NotificationMessage, parse_recipients
 
 logger = logging.getLogger(__name__)
 
@@ -138,15 +139,8 @@ class DiscordWebhookNotifier(BaseNotifier):
             self._client = httpx.AsyncClient(timeout=self.timeout)
         return self._client
 
-    def _resolve_targets(self, recipient: str) -> list[str]:
-        """
-        根据 recipient 解析目标 Webhook URL 列表：
-        1. 若 recipient 是完整 HTTP(S) URL，直接使用该 URL
-        2. 若 recipient 是配置的 webhooks 别名，使用对应 URL
-        3. 若 recipient 为空 / "default" / "all" / "*"，使用配置文件中的默认 webhook_urls
-        """
-        target = (recipient or "").strip()
-
+    def _resolve_single_target(self, target: str) -> list[str]:
+        """解析单个 recipient 条目为 Webhook URL 列表"""
         if target.startswith(("http://", "https://")):
             return [target]
 
@@ -163,6 +157,26 @@ class DiscordWebhookNotifier(BaseNotifier):
             return []
 
         return []
+
+    def _resolve_targets(self, recipient: str | list[str]) -> list[str]:
+        """
+        根据 recipient (单个或多个 URL / 别名) 解析去重后的目标 Webhook URL 列表：
+        1. 若条目是完整 HTTP(S) URL，直接使用该 URL
+        2. 若条目是配置的 webhooks 别名，使用对应 URL
+        3. 若为空 / "default" / "all" / "*"，使用配置文件中的默认 webhook_urls
+        """
+        items = parse_recipients(recipient)
+        if not items:
+            return self._resolve_single_target("")
+
+        resolved: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            for url in self._resolve_single_target(item):
+                if url not in seen:
+                    seen.add(url)
+                    resolved.append(url)
+        return resolved
 
     def _build_text(self, message: NotificationMessage) -> str:
         """将 subject + body 组合为 Discord Markdown 消息文本"""
@@ -316,16 +330,19 @@ class DiscordWebhookNotifier(BaseNotifier):
 
         payload = self._build_payload(message)
 
+        recipient_display = (
+            ", ".join(parse_recipients(message.recipient)) or "default"
+        )
+
         if len(targets) == 1:
             result = await self._send_single(targets[0], payload)
-            result["recipient"] = message.recipient or "default"
+            result["recipient"] = recipient_display
             return result
 
-        # 当配置了多个默认 webhook_urls 时，并发或依次发送并汇总结果
-        sub_results = []
-        for url in targets:
-            res = await self._send_single(url, payload)
-            sub_results.append(res)
+        # 当解析出多个目标 Webhook URL 时，并发发送并汇总结果
+        sub_results = list(
+            await asyncio.gather(*(self._send_single(url, payload) for url in targets))
+        )
 
         succeeded = sum(1 for r in sub_results if r.get("success"))
         total = len(sub_results)
@@ -334,7 +351,7 @@ class DiscordWebhookNotifier(BaseNotifier):
         return {
             "success": all_ok,
             "detail": f"Discord 批量发送完成: {succeeded}/{total} 成功",
-            "recipient": message.recipient or "default",
+            "recipient": recipient_display,
             "webhooks_results": sub_results,
         }
 

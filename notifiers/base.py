@@ -8,14 +8,61 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+import re
 from typing import Any
+
+_RECIPIENT_SPLIT_RE = re.compile(r"[,;\r\n]+")
+
+VALID_EMAIL_SEND_MODES = ("separate", "group", "bcc")
+
+
+def parse_recipients(recipient: str | list[str] | None) -> list[str]:
+    """
+    将单个或多个收件人输入规范化为去重保序的列表。
+
+    支持:
+        - 单个字符串: "a@example.com"
+        - 分隔字符串: "a@example.com, b@example.com" / "a@example.com;b@example.com" / 换行分隔
+        - 字符串列表: ["a@example.com", "b@example.com"]
+    """
+    if recipient is None:
+        return []
+
+    raw_items: list[str] = []
+    if isinstance(recipient, str):
+        raw_items.extend(_RECIPIENT_SPLIT_RE.split(recipient))
+    else:
+        for item in recipient:
+            if isinstance(item, str):
+                raw_items.extend(_RECIPIENT_SPLIT_RE.split(item))
+
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        cleaned = item.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return result
+
+
+def normalize_email_send_mode(mode: str | None) -> str:
+    """规范化邮件发送模式: separate (多次分别发送) / group (群发) / bcc (密送)"""
+    normalized = (mode or "separate").strip().lower()
+    if normalized == "to":
+        return "group"
+    if normalized not in VALID_EMAIL_SEND_MODES:
+        raise ValueError(
+            f"不支持的邮件发送模式: '{mode}'，可选值: {', '.join(VALID_EMAIL_SEND_MODES)}"
+        )
+    return normalized
 
 
 @dataclass
 class NotificationMessage:
     """统一的推送消息模型"""
 
-    recipient: str                        # 收件人/目标 (邮箱地址、chat_id、webhook URL 等)
+    recipient: str | list[str]            # 收件人/目标 (支持单个或多个邮箱、chat_id、webhook URL 等)
     subject: str = ""                     # 标题 (邮件主题、消息标题等)
     body: str = ""                        # 正文内容
     extra: dict[str, Any] = field(default_factory=dict)  # 渠道特有参数

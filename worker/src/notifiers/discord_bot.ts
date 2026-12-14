@@ -3,6 +3,7 @@
  */
 
 import { type Env, parseBool, parseNumber } from "../env.ts";
+import { parseRecipients } from "../recipients.ts";
 import type { BaseNotifier, NotificationMessage, NotificationResult } from "../types.ts";
 import {
   buildDiscordMessagePayload,
@@ -129,26 +130,20 @@ export class DiscordBotNotifier implements BaseNotifier {
     return { channelId: null, errDetail: `创建 Discord 私信频道失败 [${errCode}]: ${errMsg}` };
   }
 
-  async send(message: NotificationMessage): Promise<NotificationResult> {
-    if (!this.botToken) {
-      return { success: false, detail: "Discord Bot bot_token 未配置", recipient: message.recipient };
-    }
-
-    const extraTargetType = typeof message.extra?.target_type === "string" ? message.extra.target_type : "";
-    const { targetType, targetId } = DiscordBotNotifier.parseRecipient(message.recipient, extraTargetType);
+  private async sendSingle(
+    recipient: string,
+    payload: Record<string, unknown>,
+    extraTargetType: string,
+  ): Promise<NotificationResult> {
+    const { targetType, targetId } = DiscordBotNotifier.parseRecipient(recipient, extraTargetType);
 
     if (!targetId) {
       return {
         success: false,
         detail: "recipient 不能为空，请传入 Discord channel_id 或 user:<user_id>",
-        recipient: message.recipient,
+        recipient,
       };
     }
-
-    const payload = buildDiscordMessagePayload(message, {
-      useEmbed: this.useEmbed,
-      embedColor: this.embedColor,
-    });
 
     try {
       let channelId = targetId;
@@ -158,7 +153,7 @@ export class DiscordBotNotifier implements BaseNotifier {
           return {
             success: false,
             detail: dm.errDetail,
-            recipient: message.recipient,
+            recipient,
             target_type: "user",
           };
         }
@@ -181,7 +176,7 @@ export class DiscordBotNotifier implements BaseNotifier {
         return {
           success: true,
           detail: "Discord Bot 消息发送成功",
-          recipient: message.recipient,
+          recipient,
           target_type: targetType,
           channel_id: channelId,
           message_id: (data.id as string | undefined) ?? null,
@@ -192,7 +187,7 @@ export class DiscordBotNotifier implements BaseNotifier {
       return {
         success: false,
         detail: `Discord Bot 发送失败 [${errCode}]: ${errMsg}`,
-        recipient: message.recipient,
+        recipient,
         target_type: targetType,
         error_code: errCode,
       };
@@ -201,14 +196,48 @@ export class DiscordBotNotifier implements BaseNotifier {
         return {
           success: false,
           detail: `Discord Bot API 请求超时 (${this.timeout}s)`,
-          recipient: message.recipient,
+          recipient,
         };
       }
       return {
         success: false,
         detail: `Discord Bot 发送异常: ${err instanceof Error ? err.message : String(err)}`,
-        recipient: message.recipient,
+        recipient,
       };
     }
+  }
+
+  async send(message: NotificationMessage): Promise<NotificationResult> {
+    if (!this.botToken) {
+      return { success: false, detail: "Discord Bot bot_token 未配置" };
+    }
+
+    const recipients = parseRecipients(message.recipient);
+    if (recipients.length === 0) {
+      return {
+        success: false,
+        detail: "recipient 不能为空，请传入 Discord channel_id 或 user:<user_id>",
+      };
+    }
+
+    const payload = buildDiscordMessagePayload(message, {
+      useEmbed: this.useEmbed,
+      embedColor: this.embedColor,
+    });
+    const extraTargetType = typeof message.extra?.target_type === "string" ? message.extra.target_type : "";
+
+    if (recipients.length === 1) {
+      return this.sendSingle(recipients[0], payload, extraTargetType);
+    }
+
+    const subResults = await Promise.all(
+      recipients.map((target) => this.sendSingle(target, payload, extraTargetType)),
+    );
+    const succeeded = subResults.filter((r) => r.success).length;
+    return {
+      success: succeeded === subResults.length,
+      detail: `Discord Bot 批量发送完成: ${succeeded}/${subResults.length} 成功`,
+      results: subResults,
+    };
   }
 }

@@ -134,6 +134,14 @@ npm install
 - `POST /push/discord/webhook`
 - `POST /push/discord/bot`
 
+### 多收件人与邮件发送模式
+
+- 所有推送接口的 `recipient` 均支持传入单个字符串、逗号/分号分隔字符串或字符串数组（如 `["a@example.com", "b@example.com"]` / `["123456", "@mychannel"]`）。
+- 邮件渠道（`email` / `cloudflare_email`）支持可选参数 `send_mode`：
+  - `"separate"`（默认，兼容旧接口）：逐个分别发送独立邮件，每个收件人结果汇总在 `results` 数组中；
+  - `"group"`（别名 `"to"`）：单封群发，所有收件人共同出现在 `To` 中；
+  - `"bcc"`：单封密送，收件人之间互不可见（SMTP 使用 `To: undisclosed-recipients:;` + 信封 `RCPT TO`，Cloudflare Email 使用 `bcc` 字段）。
+
 ## 🧪 运行测试与类型检查
 
 ```bash

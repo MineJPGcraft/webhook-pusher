@@ -7,12 +7,13 @@ API 文档: https://core.telegram.org/bots/api#sendmessage
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 import httpx
 
-from .base import BaseNotifier, NotificationMessage
+from .base import BaseNotifier, NotificationMessage, parse_recipients
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,7 @@ class TelegramNotifier(BaseNotifier):
                 return f"【{message.subject}】\n{message.body}"
         return message.body
 
-    def _build_payload(self, message: NotificationMessage) -> dict[str, Any]:
+    def _build_payload(self, chat_id: str, message: NotificationMessage) -> dict[str, Any]:
         """构建 Telegram API 请求体"""
         text = self._build_text(message)
         if len(text) > TELEGRAM_MSG_LIMIT:
@@ -100,7 +101,7 @@ class TelegramNotifier(BaseNotifier):
             text = text[:TELEGRAM_MSG_LIMIT]
 
         payload: dict[str, Any] = {
-            "chat_id": message.recipient,
+            "chat_id": chat_id,
             "text": text,
         }
         if self.parse_mode:
@@ -119,14 +120,9 @@ class TelegramNotifier(BaseNotifier):
         """构建 Telegram Bot API URL"""
         return f"{self.api_base}/bot{self.bot_token}/{method}"
 
-    # 核心的发送实现
-
-    async def send(self, message: NotificationMessage) -> dict[str, Any]:
-        """异步发送 Telegram 消息"""
-        if not self.bot_token:
-            return {"success": False, "detail": "Telegram bot_token 未配置"}
-
-        payload = self._build_payload(message)
+    async def _send_single(self, chat_id: str, message: NotificationMessage) -> dict[str, Any]:
+        """向单个 chat_id 发送 Telegram 消息"""
+        payload = self._build_payload(chat_id, message)
         client = self._get_client()
 
         try:
@@ -139,12 +135,12 @@ class TelegramNotifier(BaseNotifier):
                 chat = result.get("chat", {})
                 logger.info(
                     "Telegram 消息发送成功 -> chat_id=%s, message_id=%s",
-                    message.recipient, msg_id,
+                    chat_id, msg_id,
                 )
                 return {
                     "success": True,
                     "detail": "Telegram 消息发送成功",
-                    "recipient": message.recipient,
+                    "recipient": chat_id,
                     "message_id": msg_id,
                     "chat_info": chat,
                 }
@@ -154,12 +150,12 @@ class TelegramNotifier(BaseNotifier):
                 error_code = data.get("error_code", resp.status_code)
                 logger.error(
                     "Telegram 消息发送失败 -> chat_id=%s, error_code=%s, desc=%s",
-                    message.recipient, error_code, error_desc,
+                    chat_id, error_code, error_desc,
                 )
                 return {
                     "success": False,
                     "detail": f"Telegram 发送失败 [{error_code}]: {error_desc}",
-                    "recipient": message.recipient,
+                    "recipient": chat_id,
                     "error_code": error_code,
                 }
 
@@ -168,22 +164,47 @@ class TelegramNotifier(BaseNotifier):
             return {
                 "success": False,
                 "detail": f"Telegram API 请求超时 ({self.timeout}s)",
-                "recipient": message.recipient,
+                "recipient": chat_id,
             }
         except httpx.ConnectError as e:
             logger.error("Telegram API 连接失败: %s", e)
             return {
                 "success": False,
                 "detail": f"Telegram API 连接失败: {e}",
-                "recipient": message.recipient,
+                "recipient": chat_id,
             }
         except Exception as e:
             logger.error("Telegram 消息发送异常: %s", e, exc_info=True)
             return {
                 "success": False,
                 "detail": f"Telegram 发送异常: {e}",
-                "recipient": message.recipient,
+                "recipient": chat_id,
             }
+
+    # 核心的发送实现
+
+    async def send(self, message: NotificationMessage) -> dict[str, Any]:
+        """异步发送 Telegram 消息，支持传入多个 chat_id"""
+        if not self.bot_token:
+            return {"success": False, "detail": "Telegram bot_token 未配置"}
+
+        recipients = parse_recipients(message.recipient)
+        if not recipients:
+            return {"success": False, "detail": "Telegram chat_id 不能为空"}
+
+        if len(recipients) == 1:
+            return await self._send_single(recipients[0], message)
+
+        sub_results = await asyncio.gather(
+            *(self._send_single(chat_id, message) for chat_id in recipients)
+        )
+        succeeded = sum(1 for r in sub_results if r.get("success"))
+        total = len(sub_results)
+        return {
+            "success": succeeded == total,
+            "detail": f"Telegram 批量发送完成: {succeeded}/{total} 成功",
+            "results": list(sub_results),
+        }
 
     async def close(self) -> None:
         """关闭 httpx 客户端连接池"""

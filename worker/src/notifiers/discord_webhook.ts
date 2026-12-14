@@ -9,6 +9,7 @@ import {
   parseStringList,
   parseStringRecord,
 } from "../env.ts";
+import { parseRecipients } from "../recipients.ts";
 import type { BaseNotifier, NotificationMessage, NotificationResult } from "../types.ts";
 import {
   buildDiscordMessagePayload,
@@ -86,8 +87,7 @@ export class DiscordWebhookNotifier implements BaseNotifier {
     });
   }
 
-  resolveTargets(recipient: string): string[] {
-    const target = (recipient || "").trim();
+  private resolveSingleTarget(target: string): string[] {
     if (target.startsWith("http://") || target.startsWith("https://")) {
       return [target];
     }
@@ -107,6 +107,25 @@ export class DiscordWebhookNotifier implements BaseNotifier {
       }
     }
     return [];
+  }
+
+  resolveTargets(recipient: string | string[]): string[] {
+    const items = parseRecipients(recipient);
+    if (items.length === 0) {
+      return this.resolveSingleTarget("");
+    }
+
+    const resolved: string[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      for (const url of this.resolveSingleTarget(item)) {
+        if (!seen.has(url)) {
+          seen.add(url);
+          resolved.push(url);
+        }
+      }
+    }
+    return resolved;
   }
 
   private async sendSingle(
@@ -182,14 +201,16 @@ export class DiscordWebhookNotifier implements BaseNotifier {
   }
 
   async send(message: NotificationMessage): Promise<NotificationResult> {
+    const parsedRecipients = parseRecipients(message.recipient);
+    const recipientDisplay = parsedRecipients.join(", ") || "default";
     const targets = this.resolveTargets(message.recipient);
     if (targets.length === 0) {
       return {
         success: false,
         detail:
-          `未找到匹配的 Discord Webhook: '${message.recipient}'。` +
+          `未找到匹配的 Discord Webhook: '${recipientDisplay}'。` +
           "请传入完整的 Discord Webhook URL、已配置的别名，或配置 DISCORD_WEBHOOK_URLS 环境变量",
-        recipient: message.recipient,
+        recipient: recipientDisplay,
       };
     }
 
@@ -203,7 +224,7 @@ export class DiscordWebhookNotifier implements BaseNotifier {
 
     if (targets.length === 1) {
       const single = await this.sendSingle(targets[0], payload);
-      return { ...single, recipient: message.recipient || "default" };
+      return { ...single, recipient: recipientDisplay };
     }
 
     const subResults = await Promise.all(targets.map((url) => this.sendSingle(url, payload)));
@@ -213,7 +234,7 @@ export class DiscordWebhookNotifier implements BaseNotifier {
     return {
       success: succeeded === total,
       detail: `Discord 批量发送完成: ${succeeded}/${total} 成功`,
-      recipient: message.recipient || "default",
+      recipient: recipientDisplay,
       webhooks_results: subResults,
     };
   }

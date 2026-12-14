@@ -5,7 +5,8 @@
 import { verifyBearerToken } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { createRegistry, type InitNotifiersDeps, type NotifierRegistry } from "./notifiers/index.ts";
-import type { NotificationMessage, PushResponse } from "./types.ts";
+import { normalizeEmailSendMode } from "./recipients.ts";
+import type { EmailSendMode, NotificationMessage, PushResponse } from "./types.ts";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -48,10 +49,43 @@ function readRequiredString(data: Record<string, unknown>, key: string): string 
   return typeof val === "string" ? val : null;
 }
 
+function readRecipient(
+  data: Record<string, unknown>,
+  required: boolean,
+): string | string[] | null {
+  const val = data.recipient;
+  if (val === undefined || val === null) {
+    return required ? null : "";
+  }
+  if (typeof val === "string") {
+    return val;
+  }
+  if (Array.isArray(val) && val.every((item) => typeof item === "string")) {
+    return val;
+  }
+  return null;
+}
+
+function readSendMode(
+  data: Record<string, unknown>,
+): { ok: true; mode: EmailSendMode } | { ok: false; response: Response } {
+  try {
+    return { ok: true, mode: normalizeEmailSendMode(data.send_mode) };
+  } catch (err) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { detail: err instanceof Error ? err.message : String(err) },
+        422,
+      ),
+    };
+  }
+}
+
 async function sendViaChannel(
   registry: NotifierRegistry,
   channel: string,
-  recipient: string,
+  recipient: string | string[],
   subject: string,
   body: string,
   disabledDetail: string,
@@ -76,11 +110,12 @@ async function sendViaChannel(
   };
 
   const result = await notifier.send(message);
+  const results = Array.isArray(result.results) ? result.results : [result];
   const resp: PushResponse = {
     success: Boolean(result.success),
     channel,
     detail: result.detail ?? "",
-    results: [result],
+    results,
   };
   return jsonResponse(resp);
 }
@@ -157,9 +192,13 @@ export async function handleRequest(
 
   if (path === "/push") {
     const channel = readOptionalString(data, "channel", "email");
-    const recipient = readOptionalString(data, "recipient", "");
+    const recipient = readRecipient(data, false);
     if (channel === null || recipient === null) {
-      return jsonResponse({ detail: "字段 channel 与 recipient 必须是字符串" }, 422);
+      return jsonResponse({ detail: "字段 channel 必须是字符串，recipient 必须是字符串或字符串数组" }, 422);
+    }
+    const modeCheck = readSendMode(data);
+    if (!modeCheck.ok) {
+      return modeCheck.response;
     }
     return sendViaChannel(
       registry,
@@ -168,13 +207,18 @@ export async function handleRequest(
       subject,
       body,
       `不支持的推送渠道: ${channel}，可用: [${registry.listChannels().join(", ")}]`,
+      { send_mode: modeCheck.mode },
     );
   }
 
   if (path === "/push/email") {
-    const recipient = readRequiredString(data, "recipient");
+    const recipient = readRecipient(data, true);
     if (recipient === null) {
-      return jsonResponse({ detail: "缺少必填字段: recipient (string)" }, 422);
+      return jsonResponse({ detail: "缺少必填字段: recipient (string | string[])" }, 422);
+    }
+    const modeCheck = readSendMode(data);
+    if (!modeCheck.ok) {
+      return modeCheck.response;
     }
     return sendViaChannel(
       registry,
@@ -183,13 +227,18 @@ export async function handleRequest(
       subject,
       body,
       "邮件推送未启用，请在 Worker 环境变量中配置 EMAIL_ENABLED=true 及 SMTP 凭据",
+      { send_mode: modeCheck.mode },
     );
   }
 
   if (path === "/push/cloudflare/email") {
-    const recipient = readRequiredString(data, "recipient");
+    const recipient = readRecipient(data, true);
     if (recipient === null) {
-      return jsonResponse({ detail: "缺少必填字段: recipient (string)" }, 422);
+      return jsonResponse({ detail: "缺少必填字段: recipient (string | string[])" }, 422);
+    }
+    const modeCheck = readSendMode(data);
+    if (!modeCheck.ok) {
+      return modeCheck.response;
     }
     return sendViaChannel(
       registry,
@@ -198,13 +247,14 @@ export async function handleRequest(
       subject,
       body,
       "Cloudflare 邮件推送未启用，请在 wrangler.jsonc 中配置 EMAIL (send_email) 绑定及 CLOUDFLARE_EMAIL_SENDER",
+      { send_mode: modeCheck.mode },
     );
   }
 
   if (path === "/push/telegram") {
-    const recipient = readRequiredString(data, "recipient");
+    const recipient = readRecipient(data, true);
     if (recipient === null) {
-      return jsonResponse({ detail: "缺少必填字段: recipient (string)" }, 422);
+      return jsonResponse({ detail: "缺少必填字段: recipient (string | string[])" }, 422);
     }
     return sendViaChannel(
       registry,
@@ -221,9 +271,9 @@ export async function handleRequest(
   }
 
   if (path === "/push/discord/webhook") {
-    const recipient = readOptionalString(data, "recipient", "");
+    const recipient = readRecipient(data, false);
     if (recipient === null) {
-      return jsonResponse({ detail: "字段 recipient 必须是字符串" }, 422);
+      return jsonResponse({ detail: "字段 recipient 必须是字符串或字符串数组" }, 422);
     }
     return sendViaChannel(
       registry,
@@ -246,9 +296,9 @@ export async function handleRequest(
   }
 
   if (path === "/push/discord/bot") {
-    const recipient = readRequiredString(data, "recipient");
+    const recipient = readRecipient(data, true);
     if (recipient === null) {
-      return jsonResponse({ detail: "缺少必填字段: recipient (string)" }, 422);
+      return jsonResponse({ detail: "缺少必填字段: recipient (string | string[])" }, 422);
     }
     const targetType = readOptionalString(data, "target_type", "channel");
     if (targetType === null) {

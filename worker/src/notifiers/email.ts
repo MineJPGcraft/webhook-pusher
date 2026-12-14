@@ -4,7 +4,13 @@
  */
 
 import { type Env, parseBool, parseNumber } from "../env.ts";
-import type { BaseNotifier, NotificationMessage, NotificationResult } from "../types.ts";
+import { normalizeEmailSendMode, parseRecipients } from "../recipients.ts";
+import type {
+  BaseNotifier,
+  EmailSendMode,
+  NotificationMessage,
+  NotificationResult,
+} from "../types.ts";
 
 export interface TcpSocketLike {
   readable: ReadableStream<Uint8Array>;
@@ -221,21 +227,29 @@ export class EmailNotifier implements BaseNotifier {
     return mod.connect as unknown as SocketConnector;
   }
 
-  private buildRawMime(message: NotificationMessage): string {
+  private buildRawMime(
+    recipients: string[],
+    subject: string,
+    body: string,
+    sendMode: EmailSendMode,
+  ): string {
     const cleanSender = sanitizeHeaderValue(this.sender);
     const cleanSenderName = sanitizeHeaderValue(this.senderName);
-    const cleanRecipient = sanitizeHeaderValue(message.recipient);
-    const cleanSubject = sanitizeHeaderValue(message.subject || "(无主题)");
+    const cleanSubject = sanitizeHeaderValue(subject || "(无主题)");
 
     const fromHeader = cleanSenderName
       ? `${encodeMimeHeader(cleanSenderName)} <${cleanSender}>`
       : cleanSender;
+    const toHeader =
+      sendMode === "bcc"
+        ? "undisclosed-recipients:;"
+        : recipients.map((addr) => sanitizeHeaderValue(addr)).join(", ");
     const domain = cleanSender.includes("@") ? cleanSender.split("@")[1] : "webhook-pusher.local";
     const messageId = `<${crypto.randomUUID()}@${domain}>`;
 
     const headers = [
       `From: ${fromHeader}`,
-      `To: ${cleanRecipient}`,
+      `To: ${toHeader}`,
       `Subject: ${encodeMimeHeader(cleanSubject)}`,
       `Date: ${new Date().toUTCString()}`,
       `Message-ID: ${messageId}`,
@@ -244,19 +258,17 @@ export class EmailNotifier implements BaseNotifier {
       "Content-Transfer-Encoding: 8bit",
     ];
 
-    return `${headers.join("\r\n")}\r\n\r\n${dotStuffBody(message.body)}`;
+    return `${headers.join("\r\n")}\r\n\r\n${dotStuffBody(body)}`;
   }
 
-  async send(message: NotificationMessage): Promise<NotificationResult> {
-    if (!this.smtpHost) {
-      return { success: false, detail: "SMTP 主机未配置", recipient: message.recipient };
-    }
-    if (!this.sender) {
-      return { success: false, detail: "SMTP 发件人未配置", recipient: message.recipient };
-    }
-    if (!message.recipient.trim()) {
-      return { success: false, detail: "收件人邮箱地址不能为空", recipient: message.recipient };
-    }
+  private async sendEnvelope(
+    recipients: string[],
+    subject: string,
+    body: string,
+    sendMode: EmailSendMode,
+  ): Promise<NotificationResult> {
+    const recipientDisplay = recipients.length === 1 ? recipients[0] : recipients.join(", ");
+    const includeRecipientsList = recipients.length > 1 || sendMode === "group" || sendMode === "bcc";
 
     let session: SmtpSession | null = null;
     try {
@@ -299,10 +311,12 @@ export class EmailNotifier implements BaseNotifier {
       }
 
       await session.command(`MAIL FROM:<${sanitizeHeaderValue(this.sender)}>`, [250]);
-      await session.command(`RCPT TO:<${sanitizeHeaderValue(message.recipient)}>`, [250, 251]);
+      for (const addr of recipients) {
+        await session.command(`RCPT TO:<${sanitizeHeaderValue(addr)}>`, [250, 251]);
+      }
       await session.command("DATA", [354]);
 
-      const rawEmail = this.buildRawMime(message);
+      const rawEmail = this.buildRawMime(recipients, subject, body, sendMode);
       await session.writeRaw(`${rawEmail}\r\n.\r\n`);
       const dataResp = await session.readResponse();
       if (dataResp.code !== 250) {
@@ -318,19 +332,59 @@ export class EmailNotifier implements BaseNotifier {
       return {
         success: true,
         detail: "邮件发送成功",
-        recipient: message.recipient,
-        subject: message.subject,
+        recipient: recipientDisplay,
+        subject,
+        send_mode: sendMode,
+        ...(includeRecipientsList ? { recipients } : {}),
       };
     } catch (err) {
       return {
         success: false,
         detail: `邮件发送失败: ${err instanceof Error ? err.message : String(err)}`,
-        recipient: message.recipient,
+        recipient: recipientDisplay,
+        send_mode: sendMode,
+        ...(includeRecipientsList ? { recipients } : {}),
       };
     } finally {
       if (session) {
         await session.close();
       }
     }
+  }
+
+  async send(message: NotificationMessage): Promise<NotificationResult> {
+    if (!this.smtpHost) {
+      return { success: false, detail: "SMTP 主机未配置" };
+    }
+    if (!this.sender) {
+      return { success: false, detail: "SMTP 发件人未配置" };
+    }
+
+    const recipients = parseRecipients(message.recipient);
+    if (recipients.length === 0) {
+      return { success: false, detail: "收件人邮箱地址不能为空" };
+    }
+
+    let sendMode: EmailSendMode;
+    try {
+      sendMode = normalizeEmailSendMode(message.extra?.send_mode);
+    } catch (err) {
+      return { success: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+
+    if (sendMode === "group" || sendMode === "bcc" || recipients.length === 1) {
+      return this.sendEnvelope(recipients, message.subject, message.body, sendMode);
+    }
+
+    const subResults = await Promise.all(
+      recipients.map((addr) => this.sendEnvelope([addr], message.subject, message.body, "separate")),
+    );
+    const succeeded = subResults.filter((r) => r.success).length;
+    return {
+      success: succeeded === subResults.length,
+      detail: `邮件批量发送完成: ${succeeded}/${subResults.length} 成功`,
+      send_mode: "separate",
+      results: subResults,
+    };
   }
 }

@@ -5,6 +5,7 @@
  */
 
 import { type Env, parseBool, parseNumber } from "../env.ts";
+import { parseRecipients } from "../recipients.ts";
 import type { BaseNotifier, NotificationMessage, NotificationResult } from "../types.ts";
 import { fetchWithTimeout, RequestTimeoutError } from "./http.ts";
 
@@ -67,7 +68,7 @@ export class TelegramNotifier implements BaseNotifier {
     return message.body;
   }
 
-  buildPayload(message: NotificationMessage): Record<string, unknown> {
+  buildPayload(chatId: string, message: NotificationMessage): Record<string, unknown> {
     let text = this.buildText(message);
     if (text.length > TELEGRAM_MSG_LIMIT) {
       console.warn(`消息长度 ${text.length} 超过 Telegram 限制 ${TELEGRAM_MSG_LIMIT}，将截断`);
@@ -75,7 +76,7 @@ export class TelegramNotifier implements BaseNotifier {
     }
 
     const payload: Record<string, unknown> = {
-      chat_id: message.recipient,
+      chat_id: chatId,
       text,
     };
     if (this.parseMode) {
@@ -93,12 +94,8 @@ export class TelegramNotifier implements BaseNotifier {
     return payload;
   }
 
-  async send(message: NotificationMessage): Promise<NotificationResult> {
-    if (!this.botToken) {
-      return { success: false, detail: "Telegram bot_token 未配置", recipient: message.recipient };
-    }
-
-    const payload = this.buildPayload(message);
+  private async sendSingle(chatId: string, message: NotificationMessage): Promise<NotificationResult> {
+    const payload = this.buildPayload(chatId, message);
     const url = `${this.apiBase}/bot${this.botToken}/sendMessage`;
 
     try {
@@ -119,7 +116,7 @@ export class TelegramNotifier implements BaseNotifier {
         return {
           success: true,
           detail: "Telegram 消息发送成功",
-          recipient: message.recipient,
+          recipient: chatId,
           message_id: result.message_id !== undefined ? String(result.message_id) : null,
           chat_info: (result.chat ?? {}) as Record<string, unknown>,
         };
@@ -130,7 +127,7 @@ export class TelegramNotifier implements BaseNotifier {
       return {
         success: false,
         detail: `Telegram 发送失败 [${errorCode}]: ${errorDesc}`,
-        recipient: message.recipient,
+        recipient: chatId,
         error_code: errorCode,
       };
     } catch (err) {
@@ -138,14 +135,39 @@ export class TelegramNotifier implements BaseNotifier {
         return {
           success: false,
           detail: `Telegram API 请求超时 (${this.timeout}s)`,
-          recipient: message.recipient,
+          recipient: chatId,
         };
       }
       return {
         success: false,
         detail: `Telegram 发送异常: ${err instanceof Error ? err.message : String(err)}`,
-        recipient: message.recipient,
+        recipient: chatId,
       };
     }
+  }
+
+  async send(message: NotificationMessage): Promise<NotificationResult> {
+    if (!this.botToken) {
+      return { success: false, detail: "Telegram bot_token 未配置" };
+    }
+
+    const recipients = parseRecipients(message.recipient);
+    if (recipients.length === 0) {
+      return { success: false, detail: "Telegram chat_id 不能为空" };
+    }
+
+    if (recipients.length === 1) {
+      return this.sendSingle(recipients[0], message);
+    }
+
+    const subResults = await Promise.all(
+      recipients.map((chatId) => this.sendSingle(chatId, message)),
+    );
+    const succeeded = subResults.filter((r) => r.success).length;
+    return {
+      success: succeeded === subResults.length,
+      detail: `Telegram 批量发送完成: ${succeeded}/${subResults.length} 成功`,
+      results: subResults,
+    };
   }
 }

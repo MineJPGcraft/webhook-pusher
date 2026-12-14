@@ -7,12 +7,18 @@ API 文档: https://developers.cloudflare.com/email-service/api/send-emails/rest
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 import httpx
 
-from .base import BaseNotifier, NotificationMessage
+from .base import (
+    BaseNotifier,
+    NotificationMessage,
+    normalize_email_send_mode,
+    parse_recipients,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,35 +91,42 @@ class CloudflareEmailNotifier(BaseNotifier):
         """构建 Cloudflare Email Sending REST API URL"""
         return f"{self.api_base}/accounts/{self.account_id}/email/sending/send"
 
-    def _build_payload(self, message: NotificationMessage) -> dict[str, Any]:
+    def _build_payload(
+        self,
+        recipients: list[str],
+        subject: str,
+        body: str,
+        send_mode: str = "separate",
+    ) -> dict[str, Any]:
         """构建 Cloudflare Email Sending 请求体"""
         sender: str | dict[str, str] = (
             {"address": self.sender, "name": self.sender_name}
             if self.sender_name
             else self.sender
         )
-        return {
-            "to": message.recipient,
+        payload: dict[str, Any] = {
             "from": sender,
-            "subject": message.subject or "(无主题)",
-            "text": message.body,
+            "subject": subject or "(无主题)",
+            "text": body,
         }
+        if send_mode == "bcc":
+            payload["bcc"] = recipients[0] if len(recipients) == 1 else recipients
+        else:
+            payload["to"] = recipients[0] if len(recipients) == 1 else recipients
+        return payload
 
-    async def send(self, message: NotificationMessage) -> dict[str, Any]:
-        """异步发送 Cloudflare 邮件"""
-        if not self.account_id or not self.api_token:
-            return {"success": False, "detail": "Cloudflare Email account_id 或 api_token 未配置"}
-        if not self.sender:
-            return {"success": False, "detail": "Cloudflare Email 发件人 sender 未配置"}
-        if not (message.recipient or "").strip():
-            return {
-                "success": False,
-                "detail": "收件人邮箱地址不能为空",
-                "recipient": message.recipient,
-            }
-
-        payload = self._build_payload(message)
+    async def _send_envelope(
+        self,
+        recipients: list[str],
+        subject: str,
+        body: str,
+        send_mode: str,
+    ) -> dict[str, Any]:
+        """发送单封 Cloudflare 邮件（可对应单发、群发或密送）"""
+        payload = self._build_payload(recipients, subject, body, send_mode=send_mode)
         client = self._get_client()
+        recipient_display = recipients[0] if len(recipients) == 1 else ", ".join(recipients)
+        extra_meta = {"recipients": recipients} if (len(recipients) > 1 or send_mode in ("group", "bcc")) else {}
 
         try:
             resp = await client.post(self._endpoint_url(), json=payload)
@@ -127,16 +140,19 @@ class CloudflareEmailNotifier(BaseNotifier):
                 result = data.get("result") or {}
                 msg_id = result.get("message_id") or result.get("messageId")
                 logger.info(
-                    "Cloudflare 邮件发送成功 -> %s, message_id=%s",
-                    message.recipient,
+                    "Cloudflare 邮件发送成功 [%s] -> %s, message_id=%s",
+                    send_mode,
+                    recipient_display,
                     msg_id,
                 )
                 return {
                     "success": True,
                     "detail": "邮件发送成功",
-                    "recipient": message.recipient,
-                    "subject": message.subject,
+                    "recipient": recipient_display,
+                    "subject": subject,
+                    "send_mode": send_mode,
                     "message_id": msg_id,
+                    **extra_meta,
                 }
 
             errors = data.get("errors") or []
@@ -152,8 +168,9 @@ class CloudflareEmailNotifier(BaseNotifier):
                 err_msg = resp.text or f"HTTP {resp.status_code}"
 
             logger.error(
-                "Cloudflare 邮件发送失败 -> %s, status=%s, code=%s, msg=%s",
-                message.recipient,
+                "Cloudflare 邮件发送失败 [%s] -> %s, status=%s, code=%s, msg=%s",
+                send_mode,
+                recipient_display,
                 resp.status_code,
                 err_code,
                 err_msg,
@@ -161,8 +178,10 @@ class CloudflareEmailNotifier(BaseNotifier):
             return {
                 "success": False,
                 "detail": f"邮件发送失败 [{err_code}]: {err_msg}",
-                "recipient": message.recipient,
+                "recipient": recipient_display,
+                "send_mode": send_mode,
                 "error_code": err_code,
+                **extra_meta,
             }
 
         except httpx.TimeoutException:
@@ -170,22 +189,66 @@ class CloudflareEmailNotifier(BaseNotifier):
             return {
                 "success": False,
                 "detail": f"Cloudflare Email API 请求超时 ({self.timeout}s)",
-                "recipient": message.recipient,
+                "recipient": recipient_display,
+                "send_mode": send_mode,
+                **extra_meta,
             }
         except httpx.ConnectError as e:
             logger.error("Cloudflare Email API 连接失败: %s", e)
             return {
                 "success": False,
                 "detail": f"Cloudflare Email API 连接失败: {e}",
-                "recipient": message.recipient,
+                "recipient": recipient_display,
+                "send_mode": send_mode,
+                **extra_meta,
             }
         except Exception as e:
-            logger.error("Cloudflare 邮件发送异常 -> %s: %s", message.recipient, e, exc_info=True)
+            logger.error("Cloudflare 邮件发送异常 -> %s: %s", recipient_display, e, exc_info=True)
             return {
                 "success": False,
                 "detail": f"邮件发送失败: {e}",
+                "recipient": recipient_display,
+                "send_mode": send_mode,
+                **extra_meta,
+            }
+
+    async def send(self, message: NotificationMessage) -> dict[str, Any]:
+        """异步发送 Cloudflare 邮件，支持多收件人及 separate / group / bcc 模式"""
+        if not self.account_id or not self.api_token:
+            return {"success": False, "detail": "Cloudflare Email account_id 或 api_token 未配置"}
+        if not self.sender:
+            return {"success": False, "detail": "Cloudflare Email 发件人 sender 未配置"}
+
+        recipients = parse_recipients(message.recipient)
+        if not recipients:
+            return {
+                "success": False,
+                "detail": "收件人邮箱地址不能为空",
                 "recipient": message.recipient,
             }
+
+        try:
+            send_mode = normalize_email_send_mode(message.extra.get("send_mode"))
+        except ValueError as e:
+            return {"success": False, "detail": str(e)}
+
+        if send_mode in ("group", "bcc") or len(recipients) == 1:
+            return await self._send_envelope(recipients, message.subject, message.body, send_mode)
+
+        sub_results = await asyncio.gather(
+            *(
+                self._send_envelope([addr], message.subject, message.body, "separate")
+                for addr in recipients
+            )
+        )
+        succeeded = sum(1 for r in sub_results if r.get("success"))
+        total = len(sub_results)
+        return {
+            "success": succeeded == total,
+            "detail": f"邮件批量发送完成: {succeeded}/{total} 成功",
+            "send_mode": "separate",
+            "results": list(sub_results),
+        }
 
     async def close(self) -> None:
         """关闭 httpx 客户端连接池"""

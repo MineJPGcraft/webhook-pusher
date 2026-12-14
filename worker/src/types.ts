@@ -2,8 +2,10 @@
  * 核心消息、通知器与 API 响应类型定义
  */
 
+export type EmailSendMode = "separate" | "group" | "bcc";
+
 export interface NotificationMessage {
-  recipient: string;
+  recipient: string | string[];
   subject: string;
   body: string;
   extra?: Record<string, unknown>;
@@ -13,7 +15,9 @@ export interface NotificationResult {
   success: boolean;
   detail: string;
   recipient?: string;
+  recipients?: string[];
   subject?: string;
+  send_mode?: EmailSendMode;
   message_id?: string | null;
   channel_id?: string | null;
   target_type?: string;
@@ -21,6 +25,7 @@ export interface NotificationResult {
   chat_info?: Record<string, unknown>;
   error_code?: number | string;
   webhooks_results?: NotificationResult[];
+  results?: NotificationResult[];
   [key: string]: unknown;
 }
 
