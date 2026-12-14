@@ -344,7 +344,7 @@ curl http://localhost:8000/health
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `channel` | string | `/push` 必填 | 推送渠道：`email` / `cloudflare_email` / `telegram` / `discord_webhook` / `discord_bot` |
-| `recipient` | string / string[] | ✅（`discord_webhook` 有默认配置时可省） | 邮箱地址 / Telegram `chat_id` / Discord Webhook URL 或别名 / Discord `channel_id` 或 `user:<user_id>`；所有渠道均支持传入字符串数组或逗号/分号分隔的多个目标 |
+| `recipient` | string / object / array | ✅（`discord_webhook` 有默认配置时可省） | 邮箱地址 / Telegram `chat_id` / Discord Webhook URL 或别名 / Discord `channel_id` 或 `user:<user_id>`；支持多个目标（数组或逗号/分号分隔）。邮件渠道还支持命名收件人：`"Alice <a@example.com>"`、`{"email": "a@example.com", "name": "Alice"}`（兼容 `address` 键名），以及与纯邮箱混合使用 |
 | `subject` | string | ❌ | 标题（邮件主题、Telegram/Discord 加粗标题或 Embed 标题） |
 | `body` | string | ✅ | 正文，`\n` 会被自动转为换行 |
 
@@ -353,6 +353,21 @@ curl http://localhost:8000/health
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
 | `send_mode` | string | `"separate"` | 多收件人发送模式：`"separate"`（多次分别发送，兼容默认）、`"group"`（单封群发，`To` 包含全部收件人，别名 `"to"`）、`"bcc"`（单封密送，收件人互不可见） |
+
+> **命名收件人示例**：
+> ```json
+> {
+>   "recipient": [
+>     "plain@example.com",
+>     "Alice <alice@example.com>",
+>     { "email": "bob@example.com", "name": "Bob" },
+>     { "address": "carol@example.com", "name": "张三" }
+>   ],
+>   "subject": "项目通知",
+>   "body": "支持纯邮箱与命名收件人混合使用",
+>   "send_mode": "group"
+> }
+> ```
 
 **Telegram 特有字段（`/push/telegram` 接口）：**
 

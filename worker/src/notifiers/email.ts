@@ -4,12 +4,17 @@
  */
 
 import { type Env, parseBool, parseNumber } from "../env.ts";
-import { normalizeEmailSendMode, parseRecipients } from "../recipients.ts";
+import {
+  formatEmailDisplay,
+  normalizeEmailSendMode,
+  parseEmailRecipients,
+} from "../recipients.ts";
 import type {
   BaseNotifier,
   EmailSendMode,
   NotificationMessage,
   NotificationResult,
+  ParsedEmailRecipient,
 } from "../types.ts";
 
 export interface TcpSocketLike {
@@ -45,6 +50,22 @@ function encodeMimeHeader(value: string): string {
 
 function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function formatMimeAddress(email: string, name: string): string {
+  const cleanEmail = sanitizeHeaderValue(email);
+  const cleanName = sanitizeHeaderValue(name);
+  if (!cleanName) {
+    return cleanEmail;
+  }
+  if (!/^[\x20-\x7E]*$/.test(cleanName)) {
+    return `${encodeMimeHeader(cleanName)} <${cleanEmail}>`;
+  }
+  if (/[()<>@,;:\\".[\]]/.test(cleanName)) {
+    const escaped = cleanName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return `"${escaped}" <${cleanEmail}>`;
+  }
+  return `${cleanName} <${cleanEmail}>`;
 }
 
 function dotStuffBody(body: string): string {
@@ -228,22 +249,19 @@ export class EmailNotifier implements BaseNotifier {
   }
 
   private buildRawMime(
-    recipients: string[],
+    recipients: ParsedEmailRecipient[],
     subject: string,
     body: string,
     sendMode: EmailSendMode,
   ): string {
     const cleanSender = sanitizeHeaderValue(this.sender);
-    const cleanSenderName = sanitizeHeaderValue(this.senderName);
     const cleanSubject = sanitizeHeaderValue(subject || "(无主题)");
 
-    const fromHeader = cleanSenderName
-      ? `${encodeMimeHeader(cleanSenderName)} <${cleanSender}>`
-      : cleanSender;
+    const fromHeader = formatMimeAddress(cleanSender, this.senderName);
     const toHeader =
       sendMode === "bcc"
         ? "undisclosed-recipients:;"
-        : recipients.map((addr) => sanitizeHeaderValue(addr)).join(", ");
+        : recipients.map((r) => formatMimeAddress(r.email, r.name)).join(", ");
     const domain = cleanSender.includes("@") ? cleanSender.split("@")[1] : "webhook-pusher.local";
     const messageId = `<${crypto.randomUUID()}@${domain}>`;
 
@@ -262,12 +280,13 @@ export class EmailNotifier implements BaseNotifier {
   }
 
   private async sendEnvelope(
-    recipients: string[],
+    recipients: ParsedEmailRecipient[],
     subject: string,
     body: string,
     sendMode: EmailSendMode,
   ): Promise<NotificationResult> {
-    const recipientDisplay = recipients.length === 1 ? recipients[0] : recipients.join(", ");
+    const displayList = recipients.map(formatEmailDisplay);
+    const recipientDisplay = displayList.length === 1 ? displayList[0] : displayList.join(", ");
     const includeRecipientsList = recipients.length > 1 || sendMode === "group" || sendMode === "bcc";
 
     let session: SmtpSession | null = null;
@@ -311,8 +330,8 @@ export class EmailNotifier implements BaseNotifier {
       }
 
       await session.command(`MAIL FROM:<${sanitizeHeaderValue(this.sender)}>`, [250]);
-      for (const addr of recipients) {
-        await session.command(`RCPT TO:<${sanitizeHeaderValue(addr)}>`, [250, 251]);
+      for (const r of recipients) {
+        await session.command(`RCPT TO:<${sanitizeHeaderValue(r.email)}>`, [250, 251]);
       }
       await session.command("DATA", [354]);
 
@@ -335,7 +354,7 @@ export class EmailNotifier implements BaseNotifier {
         recipient: recipientDisplay,
         subject,
         send_mode: sendMode,
-        ...(includeRecipientsList ? { recipients } : {}),
+        ...(includeRecipientsList ? { recipients: displayList } : {}),
       };
     } catch (err) {
       return {
@@ -343,7 +362,7 @@ export class EmailNotifier implements BaseNotifier {
         detail: `邮件发送失败: ${err instanceof Error ? err.message : String(err)}`,
         recipient: recipientDisplay,
         send_mode: sendMode,
-        ...(includeRecipientsList ? { recipients } : {}),
+        ...(includeRecipientsList ? { recipients: displayList } : {}),
       };
     } finally {
       if (session) {
@@ -360,7 +379,7 @@ export class EmailNotifier implements BaseNotifier {
       return { success: false, detail: "SMTP 发件人未配置" };
     }
 
-    const recipients = parseRecipients(message.recipient);
+    const recipients = parseEmailRecipients(message.recipient);
     if (recipients.length === 0) {
       return { success: false, detail: "收件人邮箱地址不能为空" };
     }
@@ -377,7 +396,7 @@ export class EmailNotifier implements BaseNotifier {
     }
 
     const subResults = await Promise.all(
-      recipients.map((addr) => this.sendEnvelope([addr], message.subject, message.body, "separate")),
+      recipients.map((r) => this.sendEnvelope([r], message.subject, message.body, "separate")),
     );
     const succeeded = subResults.filter((r) => r.success).length;
     return {

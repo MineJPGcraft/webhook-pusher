@@ -794,4 +794,238 @@ test("IM 多目标发送：Telegram、Discord Bot、Discord Webhook 均支持多
   assert.equal(webhookUrls.length, 2);
 });
 
+test("命名收件人（Cloudflare 原生绑定 & REST 回退）：支持纯邮箱、RFC 5322、对象及混合数组", async () => {
+  const bindingSent: CloudflareEmailMessageBuilder[] = [];
+  const bindingEnv: Env = {
+    AUTH_TOKENS: "tok-named",
+    CLOUDFLARE_EMAIL_ENABLED: "true",
+    CLOUDFLARE_EMAIL_SENDER: "bot@example.com",
+    EMAIL: {
+      async send(msg) {
+        bindingSent.push(msg);
+        return { messageId: `named-${bindingSent.length}` };
+      },
+    },
+  };
+
+  // 1. 混合数组（纯邮箱 + Name <email> + {email, name} + {address, name}）群发
+  const mixedResp = await handleRequest(
+    makeRequest("/push/cloudflare/email", {
+      method: "POST",
+      token: "tok-named",
+      body: {
+        recipient: [
+          "plain@example.com",
+          "Alice <alice@example.com>",
+          { email: "bob@example.com", name: "Bob" },
+          { address: "carol@example.com", name: "张三" },
+        ],
+        subject: "混合命名群发",
+        body: "Hello all",
+        send_mode: "group",
+      },
+    }),
+    bindingEnv,
+  );
+  const mixedData = (await mixedResp.json()) as {
+    success: boolean;
+    results: Array<Record<string, unknown>>;
+  };
+  assert.equal(mixedData.success, true);
+  assert.equal(bindingSent.length, 1);
+  assert.deepEqual(bindingSent[0].to, [
+    "plain@example.com",
+    { email: "alice@example.com", name: "Alice" },
+    { email: "bob@example.com", name: "Bob" },
+    { email: "carol@example.com", name: "张三" },
+  ]);
+  assert.deepEqual(mixedData.results[0].recipients, [
+    "plain@example.com",
+    "Alice <alice@example.com>",
+    "Bob <bob@example.com>",
+    "张三 <carol@example.com>",
+  ]);
+
+  // 2. 带引号逗号的 RFC 5322 分隔字符串 + 大小写去重保留名称（默认 separate 模式）
+  bindingSent.length = 0;
+  const quotedResp = await handleRequest(
+    makeRequest("/push/cloudflare/email", {
+      method: "POST",
+      token: "tok-named",
+      body: {
+        recipient: [
+          '"Smith, Alice" <alice@example.com>, bob@example.com',
+          { email: "BOB@example.com", name: "Bob Builder" },
+        ],
+        subject: "引号与去重",
+        body: "Hi",
+      },
+    }),
+    bindingEnv,
+  );
+  const quotedData = (await quotedResp.json()) as { success: boolean; results: unknown[] };
+  assert.equal(quotedData.success, true);
+  assert.equal(quotedData.results.length, 2);
+  assert.equal(bindingSent.length, 2);
+  assert.deepEqual(bindingSent[0].to, { email: "alice@example.com", name: "Smith, Alice" });
+  assert.deepEqual(bindingSent[1].to, { email: "bob@example.com", name: "Bob Builder" });
+
+  // 3. 单个对象传入 + 无效对象（缺少 email/address）返回 422
+  bindingSent.length = 0;
+  const singleObjResp = await handleRequest(
+    makeRequest("/push", {
+      method: "POST",
+      token: "tok-named",
+      body: {
+        channel: "cloudflare_email",
+        recipient: { address: "solo@example.com", name: "Solo" },
+        subject: "Solo",
+        body: "Hi",
+        send_mode: "bcc",
+      },
+    }),
+    bindingEnv,
+  );
+  assert.equal(((await singleObjResp.json()) as { success: boolean }).success, true);
+  assert.deepEqual(bindingSent[0].bcc, { email: "solo@example.com", name: "Solo" });
+
+  const invalidObjResp = await handleRequest(
+    makeRequest("/push/cloudflare/email", {
+      method: "POST",
+      token: "tok-named",
+      body: {
+        recipient: { name: "Missing Email" },
+        body: "Hi",
+      },
+    }),
+    bindingEnv,
+  );
+  assert.equal(invalidObjResp.status, 422);
+
+  // 4. Cloudflare REST API 回退模式使用 { address, name } 结构
+  let restBody: Record<string, unknown> = {};
+  const restFetch: typeof fetch = async (_url, init) => {
+    restBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    return Response.json({ success: true, errors: [], result: { message_id: "cf-rest-1" } });
+  };
+  const restEnv: Env = {
+    AUTH_TOKENS: "tok-named",
+    CLOUDFLARE_EMAIL_ENABLED: "true",
+    CLOUDFLARE_EMAIL_ACCOUNT_ID: "acc-1",
+    CLOUDFLARE_EMAIL_API_TOKEN: "cf-tok",
+    CLOUDFLARE_EMAIL_SENDER: "bot@example.com",
+  };
+  const restResp = await handleRequest(
+    makeRequest("/push/cloudflare/email", {
+      method: "POST",
+      token: "tok-named",
+      body: {
+        recipient: ["plain@example.com", { email: "alice@example.com", name: "Alice" }],
+        subject: "REST Mixed",
+        body: "Hi",
+        send_mode: "group",
+      },
+    }),
+    restEnv,
+    { fetchFn: restFetch },
+  );
+  assert.equal(((await restResp.json()) as { success: boolean }).success, true);
+  assert.deepEqual(restBody.to, [
+    "plain@example.com",
+    { address: "alice@example.com", name: "Alice" },
+  ]);
+});
+
+test("命名收件人（SMTP）：RCPT TO 仅使用纯邮箱，To 头部正确编码特殊字符与中文名称", async () => {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const sessions: string[] = [];
+
+  const connector: SocketConnector = () => {
+    const chunks: string[] = [];
+    const responses = [
+      "220 smtp.example.com ESMTP\r\n",
+      "250-smtp.example.com\r\n250 AUTH PLAIN\r\n",
+      "235 OK\r\n",
+      "250 OK\r\n",
+      "250 OK\r\n",
+      "250 OK\r\n",
+      "250 OK\r\n",
+      "354 Go ahead\r\n",
+      "250 Queued\r\n",
+      "221 Bye\r\n",
+    ];
+    let idx = 0;
+    let ctrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    return {
+      readable: new ReadableStream<Uint8Array>({
+        start(c) {
+          ctrl = c;
+          c.enqueue(encoder.encode(responses[idx++]));
+        },
+      }),
+      writable: new WritableStream<Uint8Array>({
+        write(chunk) {
+          chunks.push(decoder.decode(chunk));
+          if (ctrl && responses[idx]) {
+            ctrl.enqueue(encoder.encode(responses[idx++]));
+          }
+        },
+      }),
+      async close() {
+        sessions.push(chunks.join(""));
+      },
+      startTls() {
+        throw new Error("not expected");
+      },
+    };
+  };
+
+  const smtpEnv: Env = {
+    AUTH_TOKENS: "tok-smtp-named",
+    EMAIL_ENABLED: "true",
+    EMAIL_SMTP_HOST: "smtp.example.com",
+    EMAIL_SMTP_PORT: "465",
+    EMAIL_USE_SSL: "true",
+    EMAIL_USERNAME: "bot@example.com",
+    EMAIL_PASSWORD: "pwd",
+    EMAIL_SENDER: "bot@example.com",
+  };
+
+  const resp = await handleRequest(
+    makeRequest("/push/email", {
+      method: "POST",
+      token: "tok-smtp-named",
+      body: {
+        recipient: [
+          "plain@example.com",
+          '"Doe, Jane" <jane@example.com>',
+          { email: "zhangsan@example.com", name: "张三" },
+        ],
+        subject: "SMTP 命名群发",
+        body: "Hello",
+        send_mode: "group",
+      },
+    }),
+    smtpEnv,
+    { socketConnector: connector },
+  );
+
+  const data = (await resp.json()) as { success: boolean; results: Array<Record<string, unknown>> };
+  assert.equal(data.success, true);
+  assert.equal(sessions.length, 1);
+
+  const transcript = sessions[0];
+  // SMTP 信封 RCPT TO 必须仅包含裸邮箱地址
+  assert.match(transcript, /RCPT TO:<plain@example\.com>\r\n/);
+  assert.match(transcript, /RCPT TO:<jane@example\.com>\r\n/);
+  assert.match(transcript, /RCPT TO:<zhangsan@example\.com>\r\n/);
+  // To 头部包含纯地址、带引号的 ASCII 名称与 RFC 2047 UTF-8 编码中文名称
+  assert.match(
+    transcript,
+    /To: plain@example\.com, "Doe, Jane" <jane@example\.com>, =\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <zhangsan@example\.com>\r\n/,
+  );
+});
+
+
 

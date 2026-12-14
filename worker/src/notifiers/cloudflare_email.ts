@@ -9,7 +9,13 @@
  */
 
 import { type Env, parseBool, parseNumber } from "../env.ts";
-import { normalizeEmailSendMode, parseRecipients } from "../recipients.ts";
+import {
+  formatEmailDisplay,
+  normalizeEmailSendMode,
+  parseEmailRecipients,
+  toCloudflareBindingRecipient,
+  toCloudflareRestRecipient,
+} from "../recipients.ts";
 import type {
   BaseNotifier,
   CloudflareEmailAddress,
@@ -17,6 +23,7 @@ import type {
   EmailSendMode,
   NotificationMessage,
   NotificationResult,
+  ParsedEmailRecipient,
   SendEmailBinding,
 } from "../types.ts";
 import { fetchWithTimeout, RequestTimeoutError } from "./http.ts";
@@ -102,12 +109,13 @@ export class CloudflareEmailNotifier implements BaseNotifier {
   }
 
   private async sendViaBinding(
-    recipients: string[],
+    recipients: ParsedEmailRecipient[],
     subject: string,
     body: string,
     sendMode: EmailSendMode,
   ): Promise<NotificationResult> {
-    const recipientDisplay = recipients.length === 1 ? recipients[0] : recipients.join(", ");
+    const displayList = recipients.map(formatEmailDisplay);
+    const recipientDisplay = displayList.length === 1 ? displayList[0] : displayList.join(", ");
     const includeRecipientsList = recipients.length > 1 || sendMode === "group" || sendMode === "bcc";
 
     if (!this.binding) {
@@ -123,7 +131,8 @@ export class CloudflareEmailNotifier implements BaseNotifier {
       ? { email: this.sender, name: this.senderName }
       : this.sender;
 
-    const targetValue = recipients.length === 1 ? recipients[0] : recipients;
+    const cfTargets = recipients.map(toCloudflareBindingRecipient);
+    const targetValue = cfTargets.length === 1 ? cfTargets[0] : cfTargets;
     const emailPayload: CloudflareEmailMessageBuilder = {
       from,
       subject: subject || "(无主题)",
@@ -146,7 +155,7 @@ export class CloudflareEmailNotifier implements BaseNotifier {
         subject,
         send_mode: sendMode,
         message_id: msgId,
-        ...(includeRecipientsList ? { recipients } : {}),
+        ...(includeRecipientsList ? { recipients: displayList } : {}),
       };
     } catch (err) {
       const errorObj = err as { message?: string; code?: string | number };
@@ -158,18 +167,19 @@ export class CloudflareEmailNotifier implements BaseNotifier {
         recipient: recipientDisplay,
         send_mode: sendMode,
         ...(errCode !== undefined ? { error_code: errCode } : {}),
-        ...(includeRecipientsList ? { recipients } : {}),
+        ...(includeRecipientsList ? { recipients: displayList } : {}),
       };
     }
   }
 
   private async sendViaRest(
-    recipients: string[],
+    recipients: ParsedEmailRecipient[],
     subject: string,
     body: string,
     sendMode: EmailSendMode,
   ): Promise<NotificationResult> {
-    const recipientDisplay = recipients.length === 1 ? recipients[0] : recipients.join(", ");
+    const displayList = recipients.map(formatEmailDisplay);
+    const recipientDisplay = displayList.length === 1 ? displayList[0] : displayList.join(", ");
     const includeRecipientsList = recipients.length > 1 || sendMode === "group" || sendMode === "bcc";
 
     if (!this.accountId || !this.apiToken) {
@@ -185,7 +195,8 @@ export class CloudflareEmailNotifier implements BaseNotifier {
       ? { address: this.sender, name: this.senderName }
       : this.sender;
 
-    const targetValue = recipients.length === 1 ? recipients[0] : recipients;
+    const cfTargets = recipients.map(toCloudflareRestRecipient);
+    const targetValue = cfTargets.length === 1 ? cfTargets[0] : cfTargets;
     const payload: Record<string, unknown> = {
       from,
       subject: subject || "(无主题)",
@@ -230,7 +241,7 @@ export class CloudflareEmailNotifier implements BaseNotifier {
           subject,
           send_mode: sendMode,
           message_id: msgId,
-          ...(includeRecipientsList ? { recipients } : {}),
+          ...(includeRecipientsList ? { recipients: displayList } : {}),
         };
       }
 
@@ -257,7 +268,7 @@ export class CloudflareEmailNotifier implements BaseNotifier {
         recipient: recipientDisplay,
         send_mode: sendMode,
         error_code: errCode,
-        ...(includeRecipientsList ? { recipients } : {}),
+        ...(includeRecipientsList ? { recipients: displayList } : {}),
       };
     } catch (err) {
       if (err instanceof RequestTimeoutError) {
@@ -266,7 +277,7 @@ export class CloudflareEmailNotifier implements BaseNotifier {
           detail: `Cloudflare Email API 请求超时 (${this.timeout}s)`,
           recipient: recipientDisplay,
           send_mode: sendMode,
-          ...(includeRecipientsList ? { recipients } : {}),
+          ...(includeRecipientsList ? { recipients: displayList } : {}),
         };
       }
       return {
@@ -274,13 +285,13 @@ export class CloudflareEmailNotifier implements BaseNotifier {
         detail: `邮件发送失败: ${err instanceof Error ? err.message : String(err)}`,
         recipient: recipientDisplay,
         send_mode: sendMode,
-        ...(includeRecipientsList ? { recipients } : {}),
+        ...(includeRecipientsList ? { recipients: displayList } : {}),
       };
     }
   }
 
   private sendEnvelope(
-    recipients: string[],
+    recipients: ParsedEmailRecipient[],
     subject: string,
     body: string,
     sendMode: EmailSendMode,
@@ -299,7 +310,7 @@ export class CloudflareEmailNotifier implements BaseNotifier {
       };
     }
 
-    const recipients = parseRecipients(message.recipient);
+    const recipients = parseEmailRecipients(message.recipient);
     if (recipients.length === 0) {
       return {
         success: false,
@@ -322,7 +333,7 @@ export class CloudflareEmailNotifier implements BaseNotifier {
     }
 
     const subResults = await Promise.all(
-      recipients.map((addr) => this.sendEnvelope([addr], message.subject, message.body, "separate")),
+      recipients.map((r) => this.sendEnvelope([r], message.subject, message.body, "separate")),
     );
     const succeeded = subResults.filter((r) => r.success).length;
     return {

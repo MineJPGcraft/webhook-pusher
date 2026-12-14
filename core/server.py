@@ -9,7 +9,7 @@ import logging
 from typing import Any
 
 from fastapi import Depends, FastAPI
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from core.auth import verify_token
 from core.config import get_config_section, load_config
@@ -29,6 +29,35 @@ logger = logging.getLogger(__name__)
 #  在这里请求/响应
 
 
+class EmailRecipientModel(BaseModel):
+    """命名邮件收件人对象（兼容 email 与 address 两种键名）"""
+
+    email: str | None = Field(None, description="收件人邮箱地址")
+    address: str | None = Field(None, description="收件人邮箱地址 (email 的兼容别名)")
+    name: str = Field("", description="收件人显示名称 (可选)")
+
+    @model_validator(mode="after")
+    def _ensure_address(self) -> "EmailRecipientModel":
+        addr = (self.email or self.address or "").strip()
+        if not addr:
+            raise ValueError("命名收件人对象必须提供非空的 email 或 address 字段")
+        self.email = addr
+        self.name = (self.name or "").strip()
+        return self
+
+
+EmailRecipientInput = str | EmailRecipientModel | list[str | EmailRecipientModel]
+
+
+def _serialize_recipient(recipient: Any) -> Any:
+    """将 Pydantic 收件人模型转为纯基础类型供通知器消费"""
+    if isinstance(recipient, EmailRecipientModel):
+        return {"email": recipient.email, "name": recipient.name}
+    if isinstance(recipient, list):
+        return [_serialize_recipient(item) for item in recipient]
+    return recipient
+
+
 class PushRequest(BaseModel):
     """通用推送请求"""
 
@@ -36,9 +65,9 @@ class PushRequest(BaseModel):
         "email",
         description="推送渠道: email / cloudflare_email / telegram / discord_webhook / discord_bot",
     )
-    recipient: str | list[str] = Field(
+    recipient: EmailRecipientInput = Field(
         "",
-        description="收件人/目标地址，支持单个字符串、逗号/分号分隔字符串或字符串数组 (Discord Webhook 配置了默认 webhook_urls 时可留空)",
+        description="收件人/目标地址，支持单个或多个字符串；邮件渠道还支持 'Name <email>'、{'email'/'address', 'name'} 对象及混合数组",
     )
     subject: str = Field("", description="标题 (邮件主题、消息标题等)")
     body: str = Field(..., description="正文内容，支持 \\n 换行")
@@ -56,9 +85,9 @@ class PushRequest(BaseModel):
 class EmailPushRequest(BaseModel):
     """快捷邮件推送请求 (无需指定 channel)"""
 
-    recipient: str | list[str] = Field(
+    recipient: EmailRecipientInput = Field(
         ...,
-        description="收件人邮箱地址，支持单个字符串、逗号/分号分隔字符串或字符串数组",
+        description="收件人，支持纯邮箱、'Name <email>'、{'email'/'address', 'name'} 对象，或上述格式混合的数组/分隔字符串",
     )
     subject: str = Field("", description="邮件主题")
     body: str = Field(..., description="邮件正文，支持 \\n 换行")
@@ -228,7 +257,7 @@ async def list_channels(token: str = Depends(verify_token)):
 
 async def _send_via_channel(
     channel: str,
-    recipient: str | list[str],
+    recipient: Any,
     subject: str,
     body: str,
     disabled_detail: str,
@@ -244,7 +273,7 @@ async def _send_via_channel(
         )
 
     message = NotificationMessage(
-        recipient=recipient,
+        recipient=_serialize_recipient(recipient),
         subject=subject,
         body=body.replace("\\n", "\n"),
         extra=extra or {},

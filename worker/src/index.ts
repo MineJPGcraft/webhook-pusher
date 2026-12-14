@@ -6,7 +6,13 @@ import { verifyBearerToken } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { createRegistry, type InitNotifiersDeps, type NotifierRegistry } from "./notifiers/index.ts";
 import { normalizeEmailSendMode } from "./recipients.ts";
-import type { EmailSendMode, NotificationMessage, PushResponse } from "./types.ts";
+import type {
+  EmailRecipientInput,
+  EmailRecipientInputObject,
+  EmailSendMode,
+  NotificationMessage,
+  PushResponse,
+} from "./types.ts";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -49,6 +55,45 @@ function readRequiredString(data: Record<string, unknown>, key: string): string 
   return typeof val === "string" ? val : null;
 }
 
+function isValidEmailRecipientObject(item: unknown): item is EmailRecipientInputObject {
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    return false;
+  }
+  const obj = item as Record<string, unknown>;
+  const emailVal = typeof obj.email === "string" ? obj.email.trim() : "";
+  const addressVal = typeof obj.address === "string" ? obj.address.trim() : "";
+  if (!emailVal && !addressVal) {
+    return false;
+  }
+  if (obj.name !== undefined && obj.name !== null && typeof obj.name !== "string") {
+    return false;
+  }
+  return true;
+}
+
+function readEmailRecipient(
+  data: Record<string, unknown>,
+  required: boolean,
+): EmailRecipientInput | null {
+  const val = data.recipient;
+  if (val === undefined || val === null) {
+    return required ? null : "";
+  }
+  if (typeof val === "string") {
+    return val;
+  }
+  if (isValidEmailRecipientObject(val)) {
+    return val;
+  }
+  if (
+    Array.isArray(val) &&
+    val.every((item) => typeof item === "string" || isValidEmailRecipientObject(item))
+  ) {
+    return val as EmailRecipientInput;
+  }
+  return null;
+}
+
 function readRecipient(
   data: Record<string, unknown>,
   required: boolean,
@@ -85,7 +130,7 @@ function readSendMode(
 async function sendViaChannel(
   registry: NotifierRegistry,
   channel: string,
-  recipient: string | string[],
+  recipient: EmailRecipientInput,
   subject: string,
   body: string,
   disabledDetail: string,
@@ -192,9 +237,15 @@ export async function handleRequest(
 
   if (path === "/push") {
     const channel = readOptionalString(data, "channel", "email");
-    const recipient = readRecipient(data, false);
+    const recipient = readEmailRecipient(data, false);
     if (channel === null || recipient === null) {
-      return jsonResponse({ detail: "字段 channel 必须是字符串，recipient 必须是字符串或字符串数组" }, 422);
+      return jsonResponse(
+        {
+          detail:
+            "字段 channel 必须是字符串，recipient 必须是字符串、命名收件人对象 ({email/address, name}) 或其数组",
+        },
+        422,
+      );
     }
     const modeCheck = readSendMode(data);
     if (!modeCheck.ok) {
@@ -212,9 +263,15 @@ export async function handleRequest(
   }
 
   if (path === "/push/email") {
-    const recipient = readRecipient(data, true);
+    const recipient = readEmailRecipient(data, true);
     if (recipient === null) {
-      return jsonResponse({ detail: "缺少必填字段: recipient (string | string[])" }, 422);
+      return jsonResponse(
+        {
+          detail:
+            "缺少或无效的 recipient，支持邮箱字符串、'Name <email>'、{email/address, name} 对象或其混合数组",
+        },
+        422,
+      );
     }
     const modeCheck = readSendMode(data);
     if (!modeCheck.ok) {
@@ -232,9 +289,15 @@ export async function handleRequest(
   }
 
   if (path === "/push/cloudflare/email") {
-    const recipient = readRecipient(data, true);
+    const recipient = readEmailRecipient(data, true);
     if (recipient === null) {
-      return jsonResponse({ detail: "缺少必填字段: recipient (string | string[])" }, 422);
+      return jsonResponse(
+        {
+          detail:
+            "缺少或无效的 recipient，支持邮箱字符串、'Name <email>'、{email/address, name} 对象或其混合数组",
+        },
+        422,
+      );
     }
     const modeCheck = readSendMode(data);
     if (!modeCheck.ok) {

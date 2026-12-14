@@ -10,7 +10,12 @@ import {
   parseStringRecord,
 } from "../env.ts";
 import { parseRecipients } from "../recipients.ts";
-import type { BaseNotifier, NotificationMessage, NotificationResult } from "../types.ts";
+import type {
+  BaseNotifier,
+  EmailRecipientInput,
+  NotificationMessage,
+  NotificationResult,
+} from "../types.ts";
 import {
   buildDiscordMessagePayload,
   DEFAULT_EMBED_COLOR,
@@ -109,7 +114,7 @@ export class DiscordWebhookNotifier implements BaseNotifier {
     return [];
   }
 
-  resolveTargets(recipient: string | string[]): string[] {
+  resolveTargets(recipient: EmailRecipientInput): string[] {
     const items = parseRecipients(recipient);
     if (items.length === 0) {
       return this.resolveSingleTarget("");

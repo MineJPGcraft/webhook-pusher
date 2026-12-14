@@ -4,8 +4,24 @@
 
 export type EmailSendMode = "separate" | "group" | "bcc";
 
+export interface EmailRecipientInputObject {
+  email?: string;
+  address?: string;
+  name?: string;
+}
+
+export type EmailRecipientInput =
+  | string
+  | EmailRecipientInputObject
+  | Array<string | EmailRecipientInputObject>;
+
+export interface ParsedEmailRecipient {
+  email: string;
+  name: string;
+}
+
 export interface NotificationMessage {
-  recipient: string | string[];
+  recipient: EmailRecipientInput;
   subject: string;
   body: string;
   extra?: Record<string, unknown>;

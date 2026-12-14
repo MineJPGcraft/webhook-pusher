@@ -15,9 +15,10 @@ import httpx
 
 from .base import (
     BaseNotifier,
+    EmailRecipient,
     NotificationMessage,
     normalize_email_send_mode,
-    parse_recipients,
+    parse_email_recipients,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ class CloudflareEmailNotifier(BaseNotifier):
 
     def _build_payload(
         self,
-        recipients: list[str],
+        recipients: list[EmailRecipient],
         subject: str,
         body: str,
         send_mode: str = "separate",
@@ -104,20 +105,24 @@ class CloudflareEmailNotifier(BaseNotifier):
             if self.sender_name
             else self.sender
         )
+        cf_recipients = [r.to_cloudflare_rest() for r in recipients]
+        target_value: str | dict[str, str] | list[str | dict[str, str]] = (
+            cf_recipients[0] if len(cf_recipients) == 1 else cf_recipients
+        )
         payload: dict[str, Any] = {
             "from": sender,
             "subject": subject or "(无主题)",
             "text": body,
         }
         if send_mode == "bcc":
-            payload["bcc"] = recipients[0] if len(recipients) == 1 else recipients
+            payload["bcc"] = target_value
         else:
-            payload["to"] = recipients[0] if len(recipients) == 1 else recipients
+            payload["to"] = target_value
         return payload
 
     async def _send_envelope(
         self,
-        recipients: list[str],
+        recipients: list[EmailRecipient],
         subject: str,
         body: str,
         send_mode: str,
@@ -125,8 +130,13 @@ class CloudflareEmailNotifier(BaseNotifier):
         """发送单封 Cloudflare 邮件（可对应单发、群发或密送）"""
         payload = self._build_payload(recipients, subject, body, send_mode=send_mode)
         client = self._get_client()
-        recipient_display = recipients[0] if len(recipients) == 1 else ", ".join(recipients)
-        extra_meta = {"recipients": recipients} if (len(recipients) > 1 or send_mode in ("group", "bcc")) else {}
+        display_list = [r.format_display() for r in recipients]
+        recipient_display = display_list[0] if len(display_list) == 1 else ", ".join(display_list)
+        extra_meta = (
+            {"recipients": display_list}
+            if (len(recipients) > 1 or send_mode in ("group", "bcc"))
+            else {}
+        )
 
         try:
             resp = await client.post(self._endpoint_url(), json=payload)
@@ -213,18 +223,17 @@ class CloudflareEmailNotifier(BaseNotifier):
             }
 
     async def send(self, message: NotificationMessage) -> dict[str, Any]:
-        """异步发送 Cloudflare 邮件，支持多收件人及 separate / group / bcc 模式"""
+        """异步发送 Cloudflare 邮件，支持多收件人、命名收件人及 separate / group / bcc 模式"""
         if not self.account_id or not self.api_token:
             return {"success": False, "detail": "Cloudflare Email account_id 或 api_token 未配置"}
         if not self.sender:
             return {"success": False, "detail": "Cloudflare Email 发件人 sender 未配置"}
 
-        recipients = parse_recipients(message.recipient)
+        recipients = parse_email_recipients(message.recipient)
         if not recipients:
             return {
                 "success": False,
                 "detail": "收件人邮箱地址不能为空",
-                "recipient": message.recipient,
             }
 
         try:
@@ -237,8 +246,8 @@ class CloudflareEmailNotifier(BaseNotifier):
 
         sub_results = await asyncio.gather(
             *(
-                self._send_envelope([addr], message.subject, message.body, "separate")
-                for addr in recipients
+                self._send_envelope([r], message.subject, message.body, "separate")
+                for r in recipients
             )
         )
         succeeded = sum(1 for r in sub_results if r.get("success"))

@@ -13,9 +13,10 @@ import aiosmtplib
 
 from .base import (
     BaseNotifier,
+    EmailRecipient,
     NotificationMessage,
     normalize_email_send_mode,
-    parse_recipients,
+    parse_email_recipients,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ class EmailNotifier(BaseNotifier):
 
     def _build_message(
         self,
-        recipients: list[str],
+        recipients: list[EmailRecipient],
         subject: str,
         body: str,
         send_mode: str = "separate",
@@ -74,32 +75,36 @@ class EmailNotifier(BaseNotifier):
         """构建邮件消息对象"""
         email = EmailMessage()
         email["From"] = (
-            f"{self.sender_name} <{self.sender}>" if self.sender_name else self.sender
+            EmailRecipient(email=self.sender, name=self.sender_name).format_rfc5322()
+            if self.sender_name
+            else self.sender
         )
         if send_mode == "bcc":
             # 密送模式不在邮件头中暴露收件人，实际投递列表通过 SMTP 信封 recipients 传递
             email["To"] = "undisclosed-recipients:;"
         else:
-            email["To"] = ", ".join(recipients)
+            email["To"] = ", ".join(r.format_rfc5322() for r in recipients)
         email["Subject"] = subject or "(无主题)"
         email.set_content(body)
         return email
 
     async def _send_envelope(
         self,
-        recipients: list[str],
+        recipients: list[EmailRecipient],
         subject: str,
         body: str,
         send_mode: str,
     ) -> dict[str, Any]:
         """发送单封 SMTP 邮件（可对应单个收件人、群发或密送）"""
         email_msg = self._build_message(recipients, subject, body, send_mode=send_mode)
-        recipient_display = recipients[0] if len(recipients) == 1 else ", ".join(recipients)
+        display_list = [r.format_display() for r in recipients]
+        recipient_display = display_list[0] if len(display_list) == 1 else ", ".join(display_list)
+        envelope_addresses = [r.email for r in recipients]
 
         try:
             await aiosmtplib.send(
                 email_msg,
-                recipients=recipients,
+                recipients=envelope_addresses,
                 hostname=self.smtp_host,
                 port=self.smtp_port,
                 username=self.username,
@@ -116,7 +121,7 @@ class EmailNotifier(BaseNotifier):
                 "send_mode": send_mode,
             }
             if len(recipients) > 1 or send_mode in ("group", "bcc"):
-                result["recipients"] = recipients
+                result["recipients"] = display_list
             return result
         except Exception as e:
             logger.error("邮件发送失败 [%s] -> %s: %s", send_mode, recipient_display, e)
@@ -127,15 +132,15 @@ class EmailNotifier(BaseNotifier):
                 "send_mode": send_mode,
             }
             if len(recipients) > 1 or send_mode in ("group", "bcc"):
-                result["recipients"] = recipients
+                result["recipients"] = display_list
             return result
 
     async def send(self, message: NotificationMessage) -> dict[str, Any]:
-        """异步发送邮件，支持多收件人及 separate / group / bcc 发送模式"""
+        """异步发送邮件，支持多收件人、命名收件人及 separate / group / bcc 发送模式"""
         if not self.smtp_host:
             return {"success": False, "detail": "SMTP 主机未配置"}
 
-        recipients = parse_recipients(message.recipient)
+        recipients = parse_email_recipients(message.recipient)
         if not recipients:
             return {"success": False, "detail": "收件人邮箱地址不能为空"}
 
@@ -149,8 +154,8 @@ class EmailNotifier(BaseNotifier):
 
         sub_results = await asyncio.gather(
             *(
-                self._send_envelope([addr], message.subject, message.body, "separate")
-                for addr in recipients
+                self._send_envelope([r], message.subject, message.body, "separate")
+                for r in recipients
             )
         )
         succeeded = sum(1 for r in sub_results if r.get("success"))
