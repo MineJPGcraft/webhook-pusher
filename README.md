@@ -1,154 +1,45 @@
 # Webhook Pusher
 
-通用 Webhook 消息推送服务 — 通过 HTTP Webhook 调用发送邮件（SMTP）、Telegram 和 Discord 消息，支持插件式扩展更多渠道。
+轻量级通用异步消息推送服务 — 通过统一的 HTTP Webhook 接口，将消息转发到 **SMTP 邮件**、**Cloudflare Email Service**、**Telegram**、**Discord Webhook** 与 **Discord Bot**。
 
-## ✨ 功能特性
-
-- **邮件推送**：基于 SMTP 异步发送（aiosmtplib），支持 SSL / STARTTLS
-- **Cloudflare 邮件推送**：基于 Cloudflare Email Service REST API 异步发送邮件
-- **Cloudflare Workers 版本**：`worker/` 目录提供纯 TypeScript 重写的无服务器版本，使用 Worker 运行时变量配置并原生支持 `send_email` 绑定发信（详见 [worker/README.md](./worker/README.md)）
-- **Telegram 推送**：基于 Telegram Bot API 异步发送消息，支持 HTML / MarkdownV2 格式
-- **Discord Webhook 推送**：基于 Discord Webhook 异步发送消息，支持 Markdown 与 Embed 富文本卡片、多 Webhook 及别名路由
-- **Discord Bot 推送**：基于 Discord Bot API 异步发送消息，支持向服务器频道（`channel_id`）或指定用户私信（`user_id`）推送
-- **身份验证**：Bearer Token 认证，防止接口被滥用
-- **多渠道架构**：抽象 Notifier 基类，插件式注册新渠道
-- **配置驱动**：YAML 配置文件，修改无需改代码
-- **转义符换行**：正文中 `\n` 自动转换为真实换行
-
-## 📁 项目结构
-
-```
-webhook-pusher/
-├── Dockerfile                  # Docker 镜像构建配置
-├── .dockerignore               # Docker 构建忽略规则
-├── .github/
-│   └── workflows/
-│       └── docker-publish.yml  # GitHub Actions 自动构建并发布 GHCR 工作流
-├── main.py                     # 服务入口
-├── config.yaml                 # 配置文件 (SMTP、Token、各渠道开关)
-├── requirements.txt            # Python 依赖
-├── core/
-│   ├── __init__.py
-│   ├── config.py               # 配置加载器
-│   ├── auth.py                 # Bearer Token 认证中间件
-│   └── server.py               # FastAPI 应用与路由
-└── notifiers/
-    ├── __init__.py
-    ├── base.py                      # Notifier 抽象基类 + 统一消息模型
-    ├── email_notifier.py            # SMTP 邮件通知器
-    ├── cloudflare_email_notifier.py # Cloudflare Email Service 邮件通知器
-    ├── telegram_notifier.py         # Telegram Bot 通知器
-    ├── discord_notifier.py          # Discord Webhook 通知器
-    └── discord_bot_notifier.py      # Discord Bot (机器人) 通知器
-```
-
-## 🚀 快速开始
-
-### 1. 准备配置文件
-
-参考项目中的 `config.yaml`，配置认证 Token 及各推送渠道信息：
-
-```yaml
-auth:
-  tokens:
-    - "your-secret-token-here"
-
-email:
-  enabled: true
-  smtp_host: "smtp.gmail.com"
-  smtp_port: 465
-  use_ssl: true
-  username: "you@gmail.com"
-  password: "your-app-password"   # Gmail 需使用应用专用密码
-  sender: "you@gmail.com"
-  sender_name: "Webhook Pusher"
-```
-
-#### 启用 Cloudflare Email Service 推送（可选）
-
-在 `config.yaml` 中配置 `cloudflare_email` 段：
-
-```yaml
-cloudflare_email:
-  enabled: true
-  account_id: "your-cloudflare-account-id"
-  api_token: "your-cloudflare-api-token"  # 需具备 Email Sending 权限
-  sender: "you@yourdomain.com"            # 域名需已在 Cloudflare Email Service 验证
-  sender_name: "Webhook Pusher"
-  # api_base: "https://api.cloudflare.com/client/v4"  # 可自定义反代地址
-  # timeout: 30.0                                      # 请求超时 (秒)
-```
-
-#### 启用 Telegram 推送（可选）
-
-在 `config.yaml` 中配置 Telegram 段：
-
-```yaml
-telegram:
-  enabled: true
-  bot_token: "123456789:ABCdefGhIjKlMnOpQrStUvWxYz"  # 从 @BotFather 获取
-  parse_mode: "HTML"        # "HTML" / "MarkdownV2" / "" (纯文本)
-  # api_base: "https://api.telegram.org"  # 可自定义反代地址
-  # timeout: 30.0                          # 请求超时 (秒)
-```
-
-> **获取 Bot Token**：在 Telegram 中搜索 `@BotFather`，发送 `/newbot` 创建 Bot 后获取。
->
-> **获取 chat_id**：先给你的 Bot 发一条消息，然后访问 `https://api.telegram.org/bot<token>/getUpdates`，在返回的 JSON 中找到 `chat.id`。
-
-#### 启用 Discord Webhook 推送（可选）
-
-在 `config.yaml` 中配置 `discord_webhook` 段：
-
-```yaml
-discord_webhook:
-  enabled: true
-  # 默认 Webhook URL 列表（调用时 recipient 留空或填 "default" 会自动推送到此处所有地址）
-  webhook_urls:
-    - "https://discord.com/api/webhooks/xxx/yyy"
-  # 也可配置命名别名，调用时传入 recipient: "alerts" 即可路由到对应 Webhook
-  webhooks:
-    alerts: "https://discord.com/api/webhooks/xxx/yyy"
-    general: "https://discord.com/api/webhooks/aaa/bbb"
-  username: "Webhook Pusher"      # 覆盖 Webhook 默认显示名称（可选）
-  avatar_url: ""                  # 覆盖 Webhook 默认头像 URL（可选）
-  use_embed: false                # 是否默认以 Embed 卡片形式发送
-  embed_color: "#5865F2"          # Embed 卡片颜色（支持十六进制如 "#5865F2" 或十进制整数）
-  # timeout: 30.0                 # 请求超时 (秒)
-```
-
-> **获取 Discord Webhook URL**：进入 Discord 频道设置 → **整合 (Integrations)** → **Webhooks** → **新建 Webhook** → 点击 **复制 Webhook URL**。
-
-#### 启用 Discord Bot 机器人推送（可选）
-
-在 `config.yaml` 中配置 `discord_bot` 段：
-
-```yaml
-discord_bot:
-  enabled: true
-  bot_token: "MTIzNDU2Nzg5MDEyMzQ1Njc4.XXXXXX.YYYYYYYYYYYYYYYY"
-  use_embed: false                # 是否默认以 Embed 卡片形式发送
-  embed_color: "#5865F2"          # Embed 卡片颜色（支持十六进制如 "#5865F2" 或十进制整数）
-  # api_base: "https://discord.com/api/v10"  # 可自定义反代地址
-  # timeout: 30.0                            # 请求超时 (秒)
-```
-
-> **配置 Discord Bot**：
-> 1. 前往 [Discord Developer Portal](https://discord.com/developers/applications) 创建应用，在 **Bot** 页面获取 `Bot Token`。
-> 2. 在 **OAuth2 → URL Generator** 勾选 `bot`（及 `Send Messages` 权限），生成邀请链接将机器人拉入你的服务器。
-> 3. 在 Discord 客户端设置 → **高级** 中开启 **开发者模式**，右键点击频道或用户即可复制 `频道 ID` 或 `用户 ID`。
+项目同时提供两套 API 完全兼容的运行时实现：
+- **Python FastAPI 版（根目录）**：支持 Docker / GHCR 与本地 Python 自托管部署。
+- **Cloudflare Workers 版（[`worker/`](./worker)）**：零运行时依赖的 TypeScript 无服务器版本，全部配置走 Worker 运行时变量，并原生支持 `send_email` 绑定发信（详见 [worker/README.md](./worker/README.md)）。
 
 ---
 
-### 2. 启动服务
+## 支持的推送渠道
 
-提供 **Docker 运行** 与 **本地 Python 运行** 两种方式。
+| 渠道 (`channel`) | 快捷接口 | 说明 |
+|---|---|---|
+| `email` | `POST /push/email` | SMTP 异步邮件（SSL 465 / STARTTLS 587），支持多收件人、命名收件人与 `separate` / `group` / `bcc` |
+| `cloudflare_email` | `POST /push/cloudflare/email` | Cloudflare Email Service（Python 版走 REST API；Worker 版优先原生 `env.EMAIL` 绑定），支持与 SMTP 相同的收件人及发送模式 |
+| `telegram` | `POST /push/telegram` | Telegram Bot API，支持 HTML / MarkdownV2 / 纯文本、4096 字符自动截断、静默推送与自定义反代 |
+| `discord_webhook` | `POST /push/discord/webhook` | Discord Webhook，支持 URL / 别名 / 默认多地址并发推送、Embed 卡片与日志 Token 自动脱敏 |
+| `discord_bot` | `POST /push/discord/bot` | Discord Bot v10 API，支持服务器频道与用户私信（DM，自动缓存私信频道）及 Embed 卡片 |
 
-#### 方式 A：Docker 容器运行（推荐）
+**通用特性**：Bearer Token 常量时间认证 · 全渠道多目标批量推送 · 正文 `\n` 自动转真实换行 · 插件式 Notifier 架构。
 
-本项目已配置 GitHub Actions 自动化工作流，每次推送到 `main` 分支或发布版本标签时，会自动构建并推送 Docker 镜像至 **GHCR (GitHub Packages)**。
+---
 
-直接拉取 GHCR 镜像并挂载本地 `config.yaml`：
+## 快速部署
+
+### 方式一：Cloudflare Workers（无服务器，推荐）
+
+适合无需自建服务器、或直接使用 Cloudflare Email Service 原生绑定的场景：
+
+```bash
+cd worker
+npm install
+npx wrangler secret put AUTH_TOKENS
+npm run deploy
+```
+
+所有运行时变量均可在 Cloudflare Dashboard → **Variables and Secrets** 中维护（`wrangler.jsonc` 已启用 `keep_vars: true`，后续部署不会覆盖手动变量）。完整变量表与本地调试说明见 [worker/README.md](./worker/README.md)。
+
+### 方式二：Docker / Docker Compose（推荐自托管）
+
+先根据 [config.yaml](./config.yaml) 准备好本地配置文件，再直接拉取 GHCR 镜像运行：
 
 ```bash
 docker run -d \
@@ -159,9 +50,9 @@ docker run -d \
   ghcr.io/minejpgcraft/webhook-pusher:latest
 ```
 
-> **Windows PowerShell** 环境挂载路径请使用：`-v ${PWD}/config.yaml:/app/config.yaml:ro`
+> Windows PowerShell 挂载路径请使用：`-v ${PWD}/config.yaml:/app/config.yaml:ro`
 
-也可以使用 **Docker Compose** 运行，新建 `docker-compose.yml`：
+或使用 `docker-compose.yml`：
 
 ```yaml
 services:
@@ -175,278 +66,262 @@ services:
       - ./config.yaml:/app/config.yaml:ro
 ```
 
-启动命令：
-
 ```bash
 docker compose up -d
 ```
 
-如需本地自行构建镜像：
-
-```bash
-docker build -t webhook-pusher:latest .
-docker run -d -p 8000:8000 -v $(pwd)/config.yaml:/app/config.yaml:ro webhook-pusher:latest
-```
-
----
-
-#### 方式 B：本地 Python 运行
-
-1. 安装依赖：
+### 方式三：本地 Python 运行
 
 ```bash
 pip install -r requirements.txt
-```
-
-2. 启动服务：
-
-```bash
 python main.py
 ```
 
-服务默认运行在 `http://0.0.0.0:8000`。
+默认监听 `http://0.0.0.0:8000`，可通过环境变量 `WEBHOOK_PUSHER_CONFIG` 指定自定义配置文件路径。
 
 ---
 
-### 3. 调用 Webhook
+## 配置文件说明（Python / Docker 版）
 
-#### 发送邮件（快捷接口）
+在 `config.yaml` 中配置认证 Token 并按需开启各渠道（完整带注释模板见 [config.yaml](./config.yaml)）：
 
-```bash
-curl -X POST http://localhost:8000/push/email \
-  -H "Authorization: Bearer your-secret-token-here" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "recipient": "to@example.com",
-    "subject": "测试邮件",
-    "body": "你好！\n这是第二行内容。"
-  }'
+```yaml
+server:
+  host: "0.0.0.0"
+  port: 8000
+
+auth:
+  tokens:
+    - "your-secret-token-here"    # 支持配置多个 Token
 ```
 
-#### 通过 Cloudflare Email Service 发送邮件（快捷接口）
+<details>
+<summary><b>各渠道配置示例（点击展开）</b></summary>
+
+#### 1. SMTP 邮件 (`email`)
+
+```yaml
+email:
+  enabled: true
+  smtp_host: "smtp.gmail.com"
+  smtp_port: 465                  # SSL: 465 / STARTTLS: 587
+  use_ssl: true
+  use_starttls: false
+  username: "you@gmail.com"
+  password: "your-app-password"   # Gmail / QQ 等需使用应用专用密码
+  sender: "you@gmail.com"
+  sender_name: "Webhook Pusher"
+```
+
+| 常见服务商 | `smtp_host` | `smtp_port` | `use_ssl` | `use_starttls` |
+|---|---|---|---|---|
+| Gmail (SSL) | `smtp.gmail.com` | `465` | `true` | `false` |
+| Gmail (STARTTLS) | `smtp.gmail.com` | `587` | `false` | `true` |
+| QQ 邮箱 | `smtp.qq.com` | `465` | `true` | `false` |
+| 163 邮箱 | `smtp.163.com` | `465` | `true` | `false` |
+| Outlook | `smtp-mail.outlook.com` | `587` | `false` | `true` |
+
+#### 2. Cloudflare Email Service (`cloudflare_email`)
+
+```yaml
+cloudflare_email:
+  enabled: true
+  account_id: "your-cloudflare-account-id"
+  api_token: "your-cloudflare-api-token"  # 需具备 Email Sending 权限
+  sender: "noreply@yourdomain.com"        # 域名需已在 Cloudflare Email Service 验证
+  sender_name: "Webhook Pusher"
+  # api_base: "https://api.cloudflare.com/client/v4"
+  # timeout: 30.0
+```
+
+#### 3. Telegram (`telegram`)
+
+```yaml
+telegram:
+  enabled: true
+  bot_token: "123456789:ABCdefGhIjKlMnOpQrStUvWxYz"  # 通过 @BotFather 获取
+  parse_mode: "HTML"                                 # "HTML" / "MarkdownV2" / ""
+  # api_base: "https://api.telegram.org"             # 可配置反代地址
+  # timeout: 30.0
+```
+
+#### 4. Discord Webhook (`discord_webhook`)
+
+```yaml
+discord_webhook:
+  enabled: true
+  webhook_urls:                                      # 默认推送地址（recipient 留空或填 "default" 时生效）
+    - "https://discord.com/api/webhooks/xxx/yyy"
+  webhooks:                                          # 命名别名路由（recipient 传 "alerts" 即可）
+    alerts: "https://discord.com/api/webhooks/xxx/yyy"
+    general: "https://discord.com/api/webhooks/aaa/bbb"
+  username: "Webhook Pusher"
+  avatar_url: ""
+  use_embed: false
+  embed_color: "#5865F2"
+  # timeout: 30.0
+```
+
+#### 5. Discord Bot (`discord_bot`)
+
+```yaml
+discord_bot:
+  enabled: true
+  bot_token: "MTIzNDU2Nzg5MDEyMzQ1Njc4.XXXXXX.YYYY"
+  use_embed: false
+  embed_color: "#5865F2"
+  # api_base: "https://discord.com/api/v10"
+  # timeout: 30.0
+```
+
+</details>
+
+---
+
+## API 文档
+
+### 接口列表
+
+除 `/health` 外，所有接口需携带请求头 `Authorization: Bearer <your-token>`。
+
+| 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|
+| `GET` | `/health` | ❌ | 健康检查，返回状态与已启用渠道 |
+| `GET` | `/channels` | ✅ | 查看当前可用渠道 |
+| `POST` | `/push` | ✅ | 通用推送，通过 `channel` 指定渠道 |
+| `POST` | `/push/email` | ✅ | 快捷 SMTP 邮件推送 |
+| `POST` | `/push/cloudflare/email` | ✅ | 快捷 Cloudflare 邮件推送 |
+| `POST` | `/push/telegram` | ✅ | 快捷 Telegram 推送 |
+| `POST` | `/push/discord/webhook` | ✅ | 快捷 Discord Webhook 推送 |
+| `POST` | `/push/discord/bot` | ✅ | 快捷 Discord Bot 推送（频道 / 私信） |
+
+### 请求参数
+
+#### 通用字段
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `channel` | `string` | 仅 `/push` 必填 | `email` / `cloudflare_email` / `telegram` / `discord_webhook` / `discord_bot` |
+| `recipient` | `string \| object \| array` | ✅（`discord_webhook` 有默认配置时可省） | 推送目标，支持单个或多个目标；邮件渠道支持命名收件人（详见下文） |
+| `subject` | `string` | ❌ | 消息标题 / 邮件主题 |
+| `body` | `string` | ✅ | 消息正文，字面量 `\n` 自动转换为真实换行 |
+
+#### 渠道特有字段
+
+| 适用渠道 | 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `email` / `cloudflare_email` | `send_mode` | `string` | `"separate"` | 多收件人发送模式：`separate`（逐个分别发送）/ `group`（群发，别名 `to`）/ `bcc`（密送） |
+| `telegram` | `disable_notification` | `bool` | `false` | 静默发送（无提示音） |
+| `telegram` | `disable_web_page_preview` | `bool` | `false` | 禁用链接预览 |
+| `discord_webhook` | `username` / `avatar_url` | `string` | 遵循配置 | 覆盖 Webhook 默认名称与头像 |
+| `discord_bot` | `target_type` | `string` | `"channel"` | `"channel"`（频道）或 `"user"` / `"dm"`（私信）；也可直接传 `"user:<ID>"` |
+| `discord_webhook` / `discord_bot` | `use_embed` | `bool` | 遵循配置 | 是否以 Embed 卡片形式发送 |
+| `discord_webhook` / `discord_bot` | `embed_color` | `string \| int` | `"#5865F2"` | Embed 侧边栏颜色（十六进制或十进制整数） |
+| `discord_webhook` / `discord_bot` | `tts` | `bool` | `false` | 是否启用语音朗读 |
+
+### 多收件人、命名收件人与邮件发送模式
+
+- **多目标发送（全渠道通用）**：`recipient` 支持字符串数组（如 `["123456", "@mychannel"]`）或逗号 / 分号 / 换行分隔的字符串（如 `"alerts, general"`、`"chan-1, user:999"`），自动去空格与保序去重。
+- **命名收件人（仅邮件渠道）**：支持以下格式及任意混合数组：
+  - 纯邮箱：`"plain@example.com"`
+  - RFC 5322 字符串：`"Alice <alice@example.com>"`、`'"Smith, Bob" <bob@example.com>'`
+  - 结构化对象：`{"email": "bob@example.com", "name": "Bob"}`（同时兼容 `address` 键名）
+- **邮件 `send_mode`**：
+  - `separate`（默认）：逐个发送独立邮件，兼容旧接口；
+  - `group`（别名 `to`）：单封群发，`To` 包含全部收件人；
+  - `bcc`：单封密送，收件人互不可见。
+
+### 调用示例
 
 ```bash
+# 1. 发送邮件（支持纯邮箱与命名收件人混合 + 群发/密送/分别发送）
 curl -X POST http://localhost:8000/push/cloudflare/email \
   -H "Authorization: Bearer your-secret-token-here" \
   -H "Content-Type: application/json" \
   -d '{
-    "recipient": "to@example.com",
-    "subject": "测试邮件",
-    "body": "你好！\n这是通过 Cloudflare Email Service 发送的内容。"
+    "recipient": [
+      "plain@example.com",
+      "Alice <alice@example.com>",
+      { "email": "bob@example.com", "name": "Bob" }
+    ],
+    "subject": "发布通知",
+    "body": "服务已完成更新\\n运行状态正常",
+    "send_mode": "bcc"
   }'
-```
 
-#### 发送 Telegram 消息（快捷接口）
-
-```bash
+# 2. 发送 Telegram（支持一次推送多个 chat_id / 频道）
 curl -X POST http://localhost:8000/push/telegram \
   -H "Authorization: Bearer your-secret-token-here" \
   -H "Content-Type: application/json" \
   -d '{
-    "recipient": "123456789",
-    "subject": "通知标题",
-    "body": "消息正文\\n第二行内容"
+    "recipient": ["123456789", "@mychannel"],
+    "subject": "系统告警",
+    "body": "磁盘使用率超过 85%"
   }'
-```
 
-> `recipient` 可以是数字 `chat_id`（如 `"123456789"`）或频道用户名（如 `"@mychannel"`）。
-
-#### 发送 Discord Webhook 消息（快捷接口）
-
-```bash
+# 3. 发送 Discord Webhook（别名路由 + Embed 卡片）
 curl -X POST http://localhost:8000/push/discord/webhook \
   -H "Authorization: Bearer your-secret-token-here" \
   -H "Content-Type: application/json" \
   -d '{
-    "recipient": "https://discord.com/api/webhooks/xxx/yyy",
-    "subject": "系统告警",
-    "body": "服务运行状态异常\\n请及时检查！",
+    "recipient": "alerts",
+    "subject": "构建成功",
+    "body": "镜像已发布至 GHCR",
     "use_embed": true,
     "embed_color": "#5865F2"
   }'
-```
 
-> `recipient` 可以是完整的 Discord Webhook URL、`config.yaml` 中配置的 `webhooks` 别名（如 `"alerts"`），或留空 / 填 `"default"`（自动使用 `config.yaml` 中的 `webhook_urls`）。
-
-#### 发送 Discord Bot 机器人消息（快捷接口）
-
-向指定服务器频道发送消息（`target_type` 默认为 `"channel"`）：
-
-```bash
+# 4. 发送 Discord Bot（同时推送服务器频道与用户私信）
 curl -X POST http://localhost:8000/push/discord/bot \
   -H "Authorization: Bearer your-secret-token-here" \
   -H "Content-Type: application/json" \
   -d '{
-    "recipient": "123456789012345678",
-    "subject": "频道通知",
-    "body": "部署任务已完成\\n耗时 42 秒",
-    "use_embed": true
+    "recipient": ["123456789012345678", "user:987654321098765432"],
+    "subject": "任务提醒",
+    "body": "夜间备份已完成"
   }'
 ```
 
-向指定用户发送私信（DM，可通过 `user:<用户ID>` 前缀或设置 `"target_type": "user"`）：
+**响应示例**：
 
-```bash
-curl -X POST http://localhost:8000/push/discord/bot \
-  -H "Authorization: Bearer your-secret-token-here" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "recipient": "user:987654321098765432",
-    "subject": "私信提醒",
-    "body": "你好！这是一条来自机器人的私信。"
-  }'
+```json
+{
+  "success": true,
+  "channel": "cloudflare_email",
+  "detail": "邮件发送成功",
+  "results": [
+    {
+      "success": true,
+      "detail": "邮件发送成功",
+      "recipient": "plain@example.com, Alice <alice@example.com>, Bob <bob@example.com>",
+      "recipients": ["plain@example.com", "Alice <alice@example.com>", "Bob <bob@example.com>"],
+      "subject": "发布通知",
+      "send_mode": "bcc",
+      "message_id": "<example@yourdomain.com>"
+    }
+  ]
+}
 ```
 
-#### 通用推送接口（指定渠道）
+---
 
-```bash
-curl -X POST http://localhost:8000/push \
-  -H "Authorization: Bearer your-secret-token-here" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "channel": "email",
-    "recipient": "to@example.com",
-    "subject": "测试邮件",
-    "body": "正文内容\\n换行测试"
-  }'
+## 项目结构与二次开发
+
+```text
+webhook-pusher/
+├── main.py                  # Python 服务入口
+├── config.yaml              # Python 配置文件
+├── Dockerfile               # Docker 镜像构建
+├── core/                    # FastAPI 应用、配置加载、Bearer 认证
+├── notifiers/               # Python 各渠道通知器实现
+├── worker/                  # Cloudflare Workers (TypeScript) 完整实现与测试
+├── Agent.md                 # 维护者 / AI Agent 开发规范与注意事项
+└── README.md
 ```
 
-#### 查看可用渠道
+- 如需扩展新渠道或参与维护，请先阅读 [Agent.md](./Agent.md) 中的架构约定、Cloudflare API 细节差异与扩展检查清单。
+- 运行 Worker 单元测试：`node --test worker/tests/worker.test.ts`
 
-```bash
-curl http://localhost:8000/channels \
-  -H "Authorization: Bearer your-secret-token-here"
-```
+## License
 
-#### 健康检查（无需认证）
-
-```bash
-curl http://localhost:8000/health
-```
-
-## 📡 API 接口说明
-
-| 方法 | 路径 | 认证 | 说明 |
-|------|------|------|------|
-| `GET` | `/health` | ❌ | 健康检查，返回可用渠道列表 |
-| `GET` | `/channels` | ✅ | 查看当前启用的推送渠道 |
-| `POST` | `/push` | ✅ | 通用推送，通过 `channel` 字段指定渠道 |
-| `POST` | `/push/email` | ✅ | 快捷邮件推送 |
-| `POST` | `/push/cloudflare/email` | ✅ | 快捷 Cloudflare Email Service 邮件推送 |
-| `POST` | `/push/telegram` | ✅ | 快捷 Telegram 推送 |
-| `POST` | `/push/discord/webhook` | ✅ | 快捷 Discord Webhook 推送 |
-| `POST` | `/push/discord/bot` | ✅ | 快捷 Discord Bot 机器人推送（频道消息 / 私信） |
-
-### 请求参数
-
-**通用字段（所有渠道）：**
-
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `channel` | string | `/push` 必填 | 推送渠道：`email` / `cloudflare_email` / `telegram` / `discord_webhook` / `discord_bot` |
-| `recipient` | string / object / array | ✅（`discord_webhook` 有默认配置时可省） | 邮箱地址 / Telegram `chat_id` / Discord Webhook URL 或别名 / Discord `channel_id` 或 `user:<user_id>`；支持多个目标（数组或逗号/分号分隔）。邮件渠道还支持命名收件人：`"Alice <a@example.com>"`、`{"email": "a@example.com", "name": "Alice"}`（兼容 `address` 键名），以及与纯邮箱混合使用 |
-| `subject` | string | ❌ | 标题（邮件主题、Telegram/Discord 加粗标题或 Embed 标题） |
-| `body` | string | ✅ | 正文，`\n` 会被自动转为换行 |
-
-**邮件特有字段（`/push/email`、`/push/cloudflare/email` 及 `/push` 邮件渠道）：**
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `send_mode` | string | `"separate"` | 多收件人发送模式：`"separate"`（多次分别发送，兼容默认）、`"group"`（单封群发，`To` 包含全部收件人，别名 `"to"`）、`"bcc"`（单封密送，收件人互不可见） |
-
-> **命名收件人示例**：
-> ```json
-> {
->   "recipient": [
->     "plain@example.com",
->     "Alice <alice@example.com>",
->     { "email": "bob@example.com", "name": "Bob" },
->     { "address": "carol@example.com", "name": "张三" }
->   ],
->   "subject": "项目通知",
->   "body": "支持纯邮箱与命名收件人混合使用",
->   "send_mode": "group"
-> }
-> ```
-
-**Telegram 特有字段（`/push/telegram` 接口）：**
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `disable_notification` | bool | `false` | 静默发送（无提示音） |
-| `disable_web_page_preview` | bool | `false` | 禁用消息中链接的预览 |
-
-**Discord Webhook 特有字段（`/push/discord/webhook` 接口）：**
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `username` | string | 遵循配置 | 覆盖 Webhook 默认显示名称 |
-| `avatar_url` | string | 遵循配置 | 覆盖 Webhook 默认头像 URL |
-| `use_embed` | bool | 遵循配置 | 是否以 Embed 富文本卡片形式发送 |
-| `embed_color` | string / int | `"#5865F2"` | Embed 卡片侧边栏颜色（十六进制或十进制整数） |
-| `tts` | bool | `false` | 是否启用语音朗读（TTS） |
-
-**Discord Bot 特有字段（`/push/discord/bot` 接口）：**
-
-| 字段 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `target_type` | string | `"channel"` | 目标类型：`"channel"`（频道消息）或 `"user"` / `"dm"`（用户私信）；也可直接在 `recipient` 传 `"user:<ID>"` |
-| `use_embed` | bool | 遵循配置 | 是否以 Embed 富文本卡片形式发送 |
-| `embed_color` | string / int | `"#5865F2"` | Embed 卡片侧边栏颜色（十六进制或十进制整数） |
-| `tts` | bool | `false` | 是否启用语音朗读（TTS） |
-
-### 认证方式
-
-所有需认证的接口要求在请求头中携带：
-
-```
-Authorization: Bearer <your-token>
-```
-
-Token 在 `config.yaml` → `auth.tokens` 中配置，支持多个 Token。
-
-## 🔧 扩展新渠道
-
-1. 在 `notifiers/` 下新建文件，继承 `BaseNotifier`：
-
-```python
-from .base import BaseNotifier, NotificationMessage
-
-class MyNotifier(BaseNotifier):
-    @property
-    def name(self) -> str:
-        return "my_channel"
-
-    async def send(self, message: NotificationMessage) -> dict:
-        # 实现发送逻辑
-        return {"success": True, "detail": "发送成功"}
-```
-
-2. 在 `config.yaml` 中添加对应配置段。
-
-3. 在 `core/server.py` 的 `init_notifiers()` 中注册：
-
-```python
-from notifiers.my_notifier import MyNotifier
-my_notifier = MyNotifier.from_config(config.get("my_channel", {}))
-if my_notifier:
-    registry.register(my_notifier)
-```
-
-4. 调用时指定 `channel: "my_channel"` 即可。
-
-## 📝 常见 SMTP 配置参考
-
-| 服务商 | smtp_host | smtp_port | use_ssl | use_starttls |
-|--------|-----------|-----------|---------|-------------|
-| Gmail | smtp.gmail.com | 465 | true | false |
-| Gmail (STARTTLS) | smtp.gmail.com | 587 | false | true |
-| QQ 邮箱 | smtp.qq.com | 465 | true | false |
-| 163 邮箱 | smtp.163.com | 465 | true | false |
-| Outlook | smtp-mail.outlook.com | 587 | false | true |
-
-> **注意**：Gmail、QQ 等邮箱需使用「应用专用密码」而非登录密码。
-
-## 📄 License
-
-MIT
+[MIT](./LICENSE)
