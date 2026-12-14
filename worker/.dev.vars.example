@@ -1,0 +1,55 @@
+# 复制为 .dev.vars 后用于本地 `wrangler dev` 调试 (请勿提交 .dev.vars 到 Git)
+
+# ==================== 认证配置 ====================
+# 支持逗号分隔多个 Token，或 JSON 数组格式: ["token1","token2"]
+AUTH_TOKENS=your-secret-token-here
+
+# ==================== Cloudflare Email Service ====================
+# 默认直接调用 wrangler.jsonc 中绑定的 env.EMAIL.send()
+CLOUDFLARE_EMAIL_ENABLED=true
+CLOUDFLARE_EMAIL_SENDER=noreply@yourdomain.com
+CLOUDFLARE_EMAIL_SENDER_NAME=Webhook Pusher
+# 可选: 未配置 send_email 绑定时，也可填写以下两项自动回退到 Cloudflare REST API
+# CLOUDFLARE_EMAIL_ACCOUNT_ID=
+# CLOUDFLARE_EMAIL_API_TOKEN=
+# CLOUDFLARE_EMAIL_API_BASE=https://api.cloudflare.com/client/v4
+# CLOUDFLARE_EMAIL_TIMEOUT=30
+
+# ==================== SMTP 邮件 ====================
+EMAIL_ENABLED=false
+EMAIL_SMTP_HOST=smtp.example.com
+EMAIL_SMTP_PORT=465
+EMAIL_USE_SSL=true
+EMAIL_USE_STARTTLS=false
+EMAIL_USERNAME=user@example.com
+EMAIL_PASSWORD=your-app-password
+EMAIL_SENDER=user@example.com
+EMAIL_SENDER_NAME=Webhook Pusher
+# EMAIL_TIMEOUT=30
+
+# ==================== Telegram Bot ====================
+TELEGRAM_ENABLED=false
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_PARSE_MODE=HTML
+# TELEGRAM_API_BASE=https://api.telegram.org
+# TELEGRAM_TIMEOUT=30
+
+# ==================== Discord Webhook ====================
+DISCORD_WEBHOOK_ENABLED=false
+# 支持逗号分隔或 JSON 数组
+DISCORD_WEBHOOK_URLS=
+# 命名别名路由 (JSON 对象)，如: {"alerts":"https://discord.com/api/webhooks/xxx/yyy"}
+DISCORD_WEBHOOKS=
+DISCORD_WEBHOOK_USERNAME=Webhook Pusher
+DISCORD_WEBHOOK_AVATAR_URL=
+DISCORD_WEBHOOK_USE_EMBED=false
+DISCORD_WEBHOOK_EMBED_COLOR=#5865F2
+# DISCORD_WEBHOOK_TIMEOUT=30
+
+# ==================== Discord Bot ====================
+DISCORD_BOT_ENABLED=false
+DISCORD_BOT_TOKEN=
+DISCORD_BOT_USE_EMBED=false
+DISCORD_BOT_EMBED_COLOR=#5865F2
+# DISCORD_BOT_API_BASE=https://discord.com/api/v10
+# DISCORD_BOT_TIMEOUT=30

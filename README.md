@@ -6,6 +6,7 @@
 
 - **邮件推送**：基于 SMTP 异步发送（aiosmtplib），支持 SSL / STARTTLS
 - **Cloudflare 邮件推送**：基于 Cloudflare Email Service REST API 异步发送邮件
+- **Cloudflare Workers 版本**：`worker/` 目录提供纯 TypeScript 重写的无服务器版本，使用 Worker 运行时变量配置并原生支持 `send_email` 绑定发信（详见 [worker/README.md](./worker/README.md)）
 - **Telegram 推送**：基于 Telegram Bot API 异步发送消息，支持 HTML / MarkdownV2 格式
 - **Discord Webhook 推送**：基于 Discord Webhook 异步发送消息，支持 Markdown 与 Embed 富文本卡片、多 Webhook 及别名路由
 - **Discord Bot 推送**：基于 Discord Bot API 异步发送消息，支持向服务器频道（`channel_id`）或指定用户私信（`user_id`）推送

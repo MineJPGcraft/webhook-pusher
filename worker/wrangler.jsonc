@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "webhook-pusher",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-13",
+  // Cloudflare Email Service 原生发送绑定 (env.EMAIL.send)
+  // 需先在 Cloudflare Dashboard -> Compute -> Email Service -> Email Sending 接入并验证发件域名
+  // 本地开发如需真实发信，可添加 "remote": true
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  // 非敏感运行时变量可配置在 vars 中；密钥类变量 (AUTH_TOKENS, *_TOKEN, EMAIL_PASSWORD 等)
+  // 请使用 `wrangler secret put <KEY>` 或在 Cloudflare Dashboard -> Variables and Secrets 中配置
+  "vars": {
+    // Cloudflare Email Service (使用原生 EMAIL 绑定时，配置发件人即可自动启用)
+    "CLOUDFLARE_EMAIL_ENABLED": "true",
+    "CLOUDFLARE_EMAIL_SENDER": "noreply@example.com",
+    "CLOUDFLARE_EMAIL_SENDER_NAME": "Webhook Pusher",
+
+    // SMTP 邮件 (基于 cloudflare:sockets，支持 SSL 465 / STARTTLS 587)
+    "EMAIL_ENABLED": "false",
+    "EMAIL_SMTP_HOST": "smtp.example.com",
+    "EMAIL_SMTP_PORT": "465",
+    "EMAIL_USE_SSL": "true",
+    "EMAIL_USE_STARTTLS": "false",
+    "EMAIL_SENDER": "user@example.com",
+    "EMAIL_SENDER_NAME": "Webhook Pusher",
+
+    // Telegram Bot
+    "TELEGRAM_ENABLED": "false",
+    "TELEGRAM_PARSE_MODE": "HTML",
+
+    // Discord Webhook
+    "DISCORD_WEBHOOK_ENABLED": "false",
+    "DISCORD_WEBHOOK_USERNAME": "Webhook Pusher",
+    "DISCORD_WEBHOOK_USE_EMBED": "false",
+    "DISCORD_WEBHOOK_EMBED_COLOR": "#5865F2",
+
+    // Discord Bot
+    "DISCORD_BOT_ENABLED": "false",
+    "DISCORD_BOT_USE_EMBED": "false",
+    "DISCORD_BOT_EMBED_COLOR": "#5865F2"
+  }
+}
