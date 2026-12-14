@@ -18,7 +18,7 @@
 
 ```
 worker/
-├── wrangler.jsonc                # Wrangler 配置（含 send_email 绑定与默认 vars）
+├── wrangler.jsonc                # Wrangler 配置（含 send_email 绑定与 keep_vars: true）
 ├── package.json                  # 脚本与开发依赖
 ├── tsconfig.json                 # TypeScript 严格类型配置
 ├── .dev.vars.example             # 本地开发环境变量模板
